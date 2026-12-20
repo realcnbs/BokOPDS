@@ -178,35 +178,6 @@ function BokOPDS:show()
         return
     end
 
-    local paging_audit = os.getenv("BOKOPDS_PAGING_AUDIT")
-    if paging_audit then
-        local audit_url = assert(os.getenv("BOKOPDS_PAGING_AUDIT_URL"))
-        UIManager:scheduleIn(0.1, function()
-            shell:runPagingAudit(paging_audit, audit_url)
-        end)
-        return
-    end
-
-    local bookmark_audit = os.getenv("BOKOPDS_BOOKMARK_AUDIT")
-    if bookmark_audit then
-        UIManager:scheduleIn(0.1, function()
-            shell:activate("bookmark-open:1")
-        end)
-        UIManager:scheduleIn(1.0, function()
-            local report = assert(io.open(bookmark_audit, "w"))
-            report:write(shell:feedBreadcrumb(), "\n")
-            for index, parent in ipairs(shell.catalog_parents or {}) do
-                report:write(index, "\t", parent.label or parent.title or "", "\t",
-                    parent.url or "", "\n")
-            end
-            report:close()
-            local screenshot = os.getenv("BOKOPDS_SCREENSHOT")
-            if screenshot then Device.screen:shot(screenshot) end
-            UIManager:scheduleIn(0.1, function() UIManager:quit(0) end)
-        end)
-        return
-    end
-
     local screenshot = os.getenv("BOKOPDS_SCREENSHOT")
     if screenshot then
         UIManager:scheduleIn(0.8, function()
