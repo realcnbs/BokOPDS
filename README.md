@@ -51,6 +51,9 @@ The complete guide also explains checksum verification and uninstalling:
 - Use English and Russian keyboard layouts.
 
 Configure Wi-Fi in the standard Kobo interface before opening BokOPDS.
+Enter the username and password
+in their separate fields. Anyone with access to the reader's storage can read
+saved credentials.
 
 ## Need help?
 

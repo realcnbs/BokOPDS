@@ -59,9 +59,9 @@ local function dnsPatternMatches(pattern, hostname)
     pattern, hostname = normalizedHost(pattern), normalizedHost(hostname)
     if pattern == hostname then return true end
     local suffix = pattern:match("^%*%.(.+)$")
-    if not suffix or suffix:find("%*", 1, true) then return false end
+    if not suffix or suffix:find("*", 1, true) then return false end
     local prefix = hostname:sub(1, -#suffix - 2)
-    return prefix ~= "" and not prefix:find("%.", 1, true) and
+    return prefix ~= "" and not prefix:find(".", 1, true) and
         hostname:sub(-#suffix - 1) == "." .. suffix
 end
 

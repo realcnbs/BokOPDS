@@ -11,6 +11,7 @@ local InputText = require("ui/widget/inputtext")
 local LuaSettings = require("luasettings")
 local NetworkMgr = require("ui/network/manager")
 local RenderImage = require("ui/renderimage")
+local SecureHttp = require("apps/bokopds/secure_http")
 local TextBoxWidget = require("ui/widget/textboxwidget")
 local TextWidget = require("ui/widget/textwidget")
 local Trapper = require("ui/trapper")
@@ -1105,7 +1106,8 @@ function Shell:drawCatalogs(bb)
             self:drawPanel(bb, card, 12, LINE, PAPER, 1)
             self:drawIcon(bb, "bok-folder", self:rect(32, card_y + 24, 48, 48))
             self:drawText(bb, catalog.title, 94, card_y + 12, 374, 34, 23, true, INK, false)
-            self:drawText(bb, catalog.url or "", 94, card_y + 49, 374, 24, 16, false, MUTED, false)
+            local address = SecureHttp.validateUrl(catalog.url) and catalog.url or "Edit catalog URL"
+            self:drawText(bb, address, 94, card_y + 49, 374, 24, 16, false, MUTED, false)
             self:addTarget(self:rect(18, card_y, 468, 96), "open:" .. index)
             self:drawButton(bb, { x = 496, y = card_y + 20, w = 112, h = 56 },
                 "Edit", "edit:" .. index, false, "edit")
@@ -1874,13 +1876,7 @@ end
 
 function Shell:validateCatalog(catalog)
     if catalog.title == "" then return false, "Catalog name is required" end
-    local loopback = os.getenv("BOKOPDS_ALLOW_INSECURE_LOOPBACK") == "1" and
-        (catalog.url:match("^http://127%.0%.0%.1[:/]") or
-            catalog.url:match("^http://localhost[:/]"))
-    if not catalog.url:lower():match("^https://") and not loopback then
-        return false, "Catalog URL must use HTTPS"
-    end
-    return true
+    return SecureHttp.validateUrl(catalog.url)
 end
 
 function Shell:saveCatalog()
@@ -3341,6 +3337,10 @@ function Shell:runSelfTest(report_path)
         "active input was not anchored above the virtual keyboard")
     self.input_fields[1]:setText("Self-test library")
     self.input_fields[1]:goToEnd()
+    self.input_fields[2]:setText("https://user:password@example.invalid/opds")
+    self:saveCatalog()
+    assert(self.screen == "form" and #self.catalogs == original_catalog_count and self.status_error,
+        "catalog with embedded credentials was saved")
     self.input_fields[2]:setText("  http://127.0.0.1:18080/root.xml  ")
     self.input_fields[3]:setText("  catalog-user  ")
     self.input_fields[4]:setText("catalog-password")

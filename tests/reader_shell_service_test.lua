@@ -42,6 +42,14 @@ local tls_unknown_url = assert(os.getenv("BOKOPDS_TLS_UNKNOWN_URL"))
 local auth_base_url = assert(os.getenv("BOKOPDS_AUTH_BASE_URL"))
 local mime = require("mime")
 
+local SecureHttp = require("apps/bokopds/secure_http")
+local wildcard = { extensions = function()
+    return { subjectAltName = { dNSName = { "*.example.org" } } }
+end }
+assert(SecureHttp.certificateMatchesHost(wildcard, "books.example.org"))
+assert(not SecureHttp.certificateMatchesHost(wildcard, "example.org"))
+assert(not SecureHttp.certificateMatchesHost(wildcard, "a.books.example.org"))
+
 local tls_response = CatalogService.fetchTask(tls_base_url .. "/root.xml", "", "")()
 assert(tls_response.ok, "trusted TLS catalog failed: " .. tostring(tls_response.error))
 local wrong_host = CatalogService.fetchTask(tls_wrong_url .. "/root.xml", "", "")()
@@ -99,8 +107,7 @@ local redirected = CatalogService.fetchTask(base_url .. "/redirect",
 assert(redirected.ok and redirected.body == "none",
     "catalog credentials leaked across a redirect")
 
-local denied_remote_http = require("apps/bokopds/secure_http").validateUrl(
-    "http://example.com/catalog")
+local denied_remote_http = SecureHttp.validateUrl("http://example.com/catalog")
 assert(not denied_remote_http, "plain remote HTTP was accepted")
 
 local unrelated_partial = assert(io.open(download_dir .. "/another-application.part", "w"))
