@@ -144,7 +144,7 @@ function Shell:init()
     self.targets = {}
     self.services = {}
     self.network_manager = self.network_manager or NetworkMgr
-    self.network_connected = self:isInternetAvailable()
+    self.network_connected = self.network_manager:isConnected()
     self.network_connecting = false
     self.deferred_generation = 0
     self.screen = not Device:isEmulator() and not self.network_connected and
@@ -194,14 +194,6 @@ function Shell:addService(service)
     table.insert(self, service)
 end
 
-function Shell:isInternetAvailable()
-    if self.network_manager.isOnline then
-        local ok, online = pcall(self.network_manager.isOnline, self.network_manager)
-        return ok and online and true or false
-    end
-    return self.network_manager:isConnected() and true or false
-end
-
 function Shell:showOffline(reason)
     self.network_connected = false
     self.network_connecting = false
@@ -211,36 +203,24 @@ function Shell:showOffline(reason)
 end
 
 function Shell:deferUntilConnected(callback)
-    if self:isInternetAvailable() then
+    if self.network_manager:isConnected() then
         self.network_connected = true
         self.network_connecting = false
         self.offline_reason = nil
         return false
     end
-    self.network_connected = false
-    self.network_connecting = false
-    self.offline_reason = self.network_manager:isConnected() and
-        "Internet access or DNS is unavailable." or
-        "Configure Wi-Fi in the reader interface, then return to BokOPDS."
-    self.screen = "offline"
-    self:invalidate("full")
+    self:showOffline("Configure Wi-Fi in the reader interface, then return to BokOPDS.")
     if self.network_manager.bokopds_can_configure_wifi ~= false then
         self.deferred_generation = self.deferred_generation + 1
         local generation = self.deferred_generation
         self.network_connecting = true
-        local run_when_online = self.network_manager.runWhenOnline or
-            self.network_manager.runWhenConnected
-        run_when_online(self.network_manager, function()
+        self.network_manager:runWhenConnected(function()
             if generation ~= self.deferred_generation then return end
-            if self:isInternetAvailable() then
-                self.network_connected = true
-                self.network_connecting = false
-                self.offline_reason = nil
-                if self.screen == "offline" then self.screen = "catalogs" end
-                self:invalidate("full")
+            self:onNetworkConnected()
+            if self.network_connected then
                 callback()
             else
-                self:showOffline("Wi-Fi connected, but the internet check failed. Check DNS or the network connection.")
+                self:showOffline("Wi-Fi connection unavailable. Please reconnect.")
             end
         end)
     end
@@ -248,15 +228,13 @@ function Shell:deferUntilConnected(callback)
 end
 
 function Shell:onNetworkConnected()
-    if self:isInternetAvailable() then
-        self.network_connected = true
+    self.network_connected = self.network_manager:isConnected()
+    if self.network_connected then
         self.network_connecting = false
         self.offline_reason = nil
         if self.screen == "offline" then self.screen = "catalogs" end
-        self:invalidate("full")
-    else
-        self:showOffline("Wi-Fi connected, but internet access or DNS is unavailable.")
     end
+    self:invalidate("full")
 end
 
 function Shell:onNetworkDisconnected()
@@ -266,18 +244,19 @@ function Shell:onNetworkDisconnected()
 end
 
 function Shell:catalogFailureMessage(response)
-    local detail = tostring(response and (response.status or response.code) or "")
+    local detail = tostring(response and (response.status or response.error or response.code) or "")
     local lower = detail:lower()
     if lower:find("host or service", 1, true) or
             lower:find("resolve", 1, true) or
             lower:find("name or service", 1, true) then
-        return "The catalog address could not be resolved. Check internet access and DNS.", true
+        return "Could not resolve the catalog address. Check the URL and DNS settings."
     end
-    if lower:find("timeout", 1, true) or lower:find("timed out", 1, true) then
-        return "The catalog did not respond in time. Try again.", false
+    if lower == "wantread" or lower == "wantwrite" or
+            lower:find("timeout", 1, true) or lower:find("timed out", 1, true) then
+        return "The catalog did not respond in time. Try again."
     end
     if detail == "" then detail = "network unavailable" end
-    return "Catalog request failed: " .. detail, false
+    return "Catalog request failed: " .. detail
 end
 
 function Shell:defaultDownloadDirectory()
@@ -780,6 +759,13 @@ function Shell:drawButton(bb, logical, label, action, primary, icon, enabled)
     if enabled then self:addTarget(rect, action) end
 end
 
+local function parseFeed(response, url)
+    -- Resolve links at the redirect target, but keep bookmarks and cache keys stable.
+    local feed, err = CatalogService.parse(response.body, response.final_url or url)
+    if feed then feed.source_url = url end
+    return feed, err
+end
+
 local function feedPageCount(feed, page_size)
     return math.max(1, math.ceil(#((feed and feed.entries) or {}) / page_size))
 end
@@ -792,7 +778,7 @@ function Shell:cachedPaginationTailPages(url, page_size)
         visited[normalized] = true
         local cached = self.feed_cache[cacheKey(url, self.current_catalog)]
         if not cached or not cached.body then return nil end
-        local feed = CatalogService.parse(cached.body, url)
+        local feed = parseFeed(cached, url)
         if not feed then return nil end
         pages = pages + feedPageCount(feed, page_size)
         url = feed.next_url
@@ -962,7 +948,7 @@ function Shell:repairCatalogParents(parents, catalog)
         if previous and trimInput(previous.title) == trimInput(parent.title) then
             local cached = self.feed_cache[cacheKey(previous.url, catalog)]
             if cached and cached.body then
-                local feed = CatalogService.parse(cached.body, previous.url)
+                local feed = parseFeed(cached, previous.url)
                 if feed then
                     for _, entry in ipairs(feed.entries or {}) do
                         if sameUrl(entry.url, parent.url) then
@@ -1191,21 +1177,20 @@ function Shell:drawPreferences(bb)
 end
 
 function Shell:drawOffline(bb)
-    self:drawHeader(bb, "Internet required", false)
+    self:drawHeader(bb, "Wi-Fi required", false)
     local panel = self:rect(24, 154, 710, 346)
     self:drawPanel(bb, panel, 14, INK, PAPER, 2)
     self:drawIcon(bb, "wifi", self:rect(337, 188, 84, 84))
     self:drawText(bb, "Connect to browse catalogs", 52, 292, 654, 42,
         24, true, INK, true)
     self:drawParagraph(bb, self.offline_reason or
-        "BokOPDS needs an internet connection to browse catalogs, search, and download books.",
+        "BokOPDS needs a network connection to browse catalogs, search, and download books.",
         70, 348, 618, 18, INK, 76)
     self:drawParagraph(bb,
         "You can continue offline to use cached pages, bookmarks, and catalog settings.",
         70, 424, 618, 17, MUTED, 58)
     self:drawButton(bb, { x = 24, y = 536, w = 710, h = 66 },
-        self.network_manager:isConnected() and "Retry internet check" or "Check connection",
-        "connect-network", true, "wifi", not self.network_connecting)
+        "Check connection", "connect-network", true, "wifi", not self.network_connecting)
     self:drawButton(bb, { x = 24, y = 620, w = 710, h = 62 },
         "Continue offline", "continue-offline", false, "chevron.right")
     self:drawButton(bb, { x = 24, y = 936, w = 72, h = 56 },
@@ -1799,11 +1784,11 @@ function Shell:prepareSearch()
             return
         end
         if not response or not response.ok then
-            self:setStatus("Search description request failed", true)
+            self:setStatus(self:catalogFailureMessage(response), true)
             return
         end
         local template, error_message = CatalogService.parseSearchDescription(
-            response.body, descriptor_url)
+            response.body, response.final_url or descriptor_url)
         if not template then
             self:setStatus(error_message, true)
             return
@@ -2052,7 +2037,7 @@ function Shell:loadFeed(url, catalog, title, force, preserve_history, navigation
     local cached = self.feed_cache[key]
     if not force and cached and cached.body and os.time() <
             (cached.expires_at or ((cached.stored_at or 0) + 3600)) then
-        local feed, error_message = CatalogService.parse(cached.body, url)
+        local feed, error_message = parseFeed(cached, url)
         if feed then
             self:adoptFeed(feed, title, preserve_history, navigation_kind)
             self:invalidate("full")
@@ -2083,15 +2068,10 @@ function Shell:loadFeed(url, catalog, title, force, preserve_history, navigation
         if not response or not response.ok then
             self.pending_up_parent = nil
             self.pending_append_offset = nil
-            local message, resolver_failure = self:catalogFailureMessage(response)
-            if resolver_failure then
-                self:showOffline(message)
-            else
-                self:setStatus(message, true)
-            end
+            self:setStatus(self:catalogFailureMessage(response), true)
             return
         end
-        local feed, error_message = CatalogService.parse(response.body, url)
+        local feed, error_message = parseFeed(response, url)
         if not feed then
             self.pending_up_parent = nil
             self.pending_append_offset = nil
@@ -2102,6 +2082,7 @@ function Shell:loadFeed(url, catalog, title, force, preserve_history, navigation
         local expires_at = cacheExpiry(response.headers, now)
         if expires_at then
             self.feed_cache[key] = { body = response.body, stored_at = now,
+                final_url = response.final_url ~= url and response.final_url or nil,
                 expires_at = expires_at }
             self:pruneFeedCache()
         else
@@ -2317,6 +2298,7 @@ function Shell:loadCover(entry)
 end
 
 function Shell:back()
+    if self.screen == "offline" then return self:goHome() end
     self:clearStatus()
     if self.screen == "catalogs" then return end
     if self.screen == "form" then
@@ -2380,6 +2362,9 @@ function Shell:back()
 end
 
 function Shell:goHome()
+    self.deferred_generation = self.deferred_generation + 1
+    self.network_connecting = false
+    self.pending_up_parent, self.pending_append_offset = nil, nil
     self:clearInputs()
     self:clearSelection()
     self:clearStatus()
@@ -2400,14 +2385,11 @@ end
 
 function Shell:activate(action)
     if action == "quit" then self:saveState(); UIManager:quit(0)
-    elseif action == "home" then self:goHome()
+    elseif action == "home" or action == "continue-offline" then self:goHome()
     elseif action == "connect-network" then
         if not self:deferUntilConnected(function() end) then
             self.screen = "catalogs"; self:invalidate("full")
         end
-    elseif action == "continue-offline" then
-        self.deferred_generation = self.deferred_generation + 1
-        self.screen = "catalogs"; self:invalidate("full")
     elseif action == "back" then self:back()
     elseif action == "add" then self:showForm(nil)
     elseif action == "bookmarks" then
@@ -2955,32 +2937,32 @@ function Shell:runSelfTest(report_path)
     self.settings:delSetting("compatibility_warning_ack")
     self.settings:flush()
     local original_network_manager = self.network_manager
-    local connection_requested, connected_callback = false, false
-    local mock_connected, mock_online = false, false
+    local connected, resumed, pending = false, false
     self.network_manager = {
-        isConnected = function() return mock_connected end,
-        isOnline = function() return mock_online end,
-        runWhenOnline = function(_, callback)
-            connection_requested = true
-            mock_connected, mock_online = true, true
-            callback()
-        end,
-        runWhenConnected = function(_, callback)
-            connection_requested = true
-            mock_connected, mock_online = true, true
-            callback()
-        end,
+        isConnected = function() return connected end,
+        isOnline = function() return false end,
+        runWhenConnected = function(_, callback) pending = callback end,
     }
-    assert(self:deferUntilConnected(function() connected_callback = true end),
-        "offline action was not deferred")
-    assert(connection_requested and connected_callback and self.network_connected,
-        "deferred action did not resume after connection")
-    connection_requested, connected_callback = false, false
-    mock_connected, mock_online = true, false
-    assert(self:deferUntilConnected(function() connected_callback = true end),
-        "connected but offline action was not deferred")
-    assert(connection_requested and connected_callback and self.network_connected,
-        "connected but offline retry did not request internet access")
+    assert(self:deferUntilConnected(function() resumed = true end))
+    pending()
+    assert(not resumed and self.screen == "offline" and not self.network_connecting)
+    assert(self:deferUntilConnected(function() resumed = true end))
+    connected = true
+    self:onNetworkConnected()
+    pending()
+    assert(resumed and self.network_connected, "local Wi-Fi did not resume the request")
+    assert(not self:deferUntilConnected(function() end), "local Wi-Fi required public DNS")
+    for _, action in ipairs({ "home", "back", "continue-offline" }) do
+        connected, pending = false, nil
+        self.current_feed = { search_descriptor_url = "https://example.invalid/search.xml" }
+        self:prepareSearch()
+        assert(self.screen == "offline" and pending)
+        self:activate(action)
+        connected = true
+        self:onNetworkConnected()
+        pending()
+        assert(self.screen == "catalogs" and not self.current_feed and not self.network_connecting)
+    end
     self.network_manager = original_network_manager
     for index = 1, 9 do
         table.insert(self.bookmarks, {

@@ -51,7 +51,8 @@ The complete guide also explains checksum verification and uninstalling:
 - Use English and Russian keyboard layouts.
 
 Configure Wi-Fi in the standard Kobo interface before opening BokOPDS.
-Enter the username and password
+Local HTTPS catalogs work without public internet access if the reader can
+reach the server and verify its certificate. Enter the username and password
 in their separate fields. Anyone with access to the reader's storage can read
 saved credentials.
 

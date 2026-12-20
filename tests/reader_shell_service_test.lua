@@ -104,8 +104,8 @@ assert(not rejected_download.ok and
     "failed authenticated download left a book or partial file")
 local redirected = CatalogService.fetchTask(base_url .. "/redirect",
     "secret-user", "secret-password", base_url)()
-assert(redirected.ok and redirected.body == "none",
-    "catalog credentials leaked across a redirect")
+assert(redirected.ok and redirected.final_url == auth_base_url .. "/auth-check")
+assert(redirected.body == "none", "catalog credentials leaked across a redirect")
 
 local denied_remote_http = SecureHttp.validateUrl("http://example.com/catalog")
 assert(not denied_remote_http, "plain remote HTTP was accepted")
@@ -369,5 +369,42 @@ local long_name = CatalogService.suggestedFilename({
 assert(#long_name <= 180 and long_name:match("%.epub$") and
     not long_name:find("[/\\:*?\"<>|]"),
     "long or filesystem-unsafe filename was not safely shortened")
+
+-- Run the shell synchronously so the tests control redirect and cancellation timing.
+local Trapper = require("ui/trapper")
+local original_run = Trapper.dismissableRunInSubprocess
+local shell = require("apps/bokopds/shell"):new{
+    settings = require("luasettings"):wrap({}),
+    network_manager = { isConnected = function() return true end },
+}
+local catalog = { id = "redirect", url = base_url .. "/opds", download_directory = download_dir }
+Trapper.dismissableRunInSubprocess = function()
+    return true, { ok = false, error = "could not resolve host" }
+end
+shell:loadFeed(catalog.url, catalog)
+assert(shell.screen == "catalogs" and shell.network_connected and shell.status:find("DNS"),
+    "one failed hostname lookup marked the reader offline")
+shell:clearStatus()
+Trapper.dismissableRunInSubprocess = function()
+    return true, { ok = true, final_url = catalog.url .. "/",
+        body = [[{"navigation":[{"title":"Books","href":"books","type":"application/opds+json"}]}]] }
+end
+shell:loadFeed(catalog.url, catalog)
+assert(shell.current_feed.entries[1].url == catalog.url .. "/books")
+assert(shell.current_feed.source_url == catalog.url)
+shell:goHome()
+Trapper.dismissableRunInSubprocess = function() error("cache miss") end
+shell:loadFeed(catalog.url, catalog)
+assert(shell.current_feed.entries[1].url == catalog.url .. "/books", "cached redirect lost its base")
+shell.current_feed.search_descriptor_url = base_url .. "/search"
+shell.showSearch = function() end
+Trapper.dismissableRunInSubprocess = function()
+    return true, { ok = true, final_url = base_url .. "/api/search.xml",
+        body = [[<OpenSearchDescription><Url type="application/atom+xml" template="find?q={searchTerms}"/></OpenSearchDescription>]] }
+end
+shell:prepareSearch()
+assert(shell.current_feed.search_url == base_url .. "/api/find?q=%s", "wrong search base")
+
+Trapper.dismissableRunInSubprocess = original_run
 
 print("reader-shell-service-test: ok")
