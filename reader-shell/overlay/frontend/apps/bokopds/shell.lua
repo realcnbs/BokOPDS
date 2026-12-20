@@ -2169,14 +2169,12 @@ function Shell:runDownloadQueue(queue, catalog)
         if not completed then
             local size = require("libs/libkoreader-lfs").attributes(
                 planned.destination_path, "size")
-            if size then
-                completed = true
-                result = { ok = true, path = planned.destination_path, size = size }
-            else
+            cancelled = true
+            if not size then
                 os.remove(planned.partial_path)
-                cancelled = true
                 break
             end
+            result = { ok = true, path = planned.destination_path, size = size }
         end
         if result and result.ok then
             table.insert(completed_keys, queued.key)
@@ -2192,6 +2190,7 @@ function Shell:runDownloadQueue(queue, catalog)
         else
             failed_count = failed_count + 1
         end
+        if cancelled then break end
     end
     self.busy, self.dismiss_callback = nil, nil
     require("pluginshare").pause_auto_suspend = false

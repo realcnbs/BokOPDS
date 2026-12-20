@@ -405,6 +405,18 @@ end
 shell:prepareSearch()
 assert(shell.current_feed.search_url == base_url .. "/api/find?q=%s", "wrong search base")
 
+local workers = 0
+Trapper.dismissableRunInSubprocess = function(_, task)
+    workers = workers + 1
+    assert(task().ok)
+    return false -- Cancel arrived after the book was renamed.
+end
+local item = { acquisition = { href = base_url .. "/books/1.epub", type = "application/epub+zip" } }
+local done, failed, cancelled, keys, files = shell:runDownloadQueue({
+    { key = "first", value = item }, { key = "second", value = item },
+}, catalog)
 Trapper.dismissableRunInSubprocess = original_run
+assert(cancelled and workers == 1 and done == 1 and failed == 0 and keys[1] == "first")
+assert(lfs.attributes(files[1].path, "size") > 0)
 
 print("reader-shell-service-test: ok")
