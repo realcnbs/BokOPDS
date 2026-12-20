@@ -8,6 +8,8 @@ app or replace the built-in library.
 [Latest release](https://github.com/realcnbs/BokOPDS/releases/latest) ·
 [Supported devices](COMPATIBILITY.md)
 
+**Using a PocketBook?** Try [PokOPDS](https://github.com/realcnbs/PokOPDS), the PocketBook OS version of BokOPDS.
+
 <p align="center">
   <img src="docs/assets/screenshots/feed.png" width="520"
        alt="BokOPDS showing sections in an OPDS catalog">
