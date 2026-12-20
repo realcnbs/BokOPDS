@@ -87,7 +87,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             self.wfile.write(payload)
             return
         if self.path == "/slow":
-            time.sleep(10)
+            time.sleep(18)
             self.send_response(200)
             self.send_header("Content-Type", "application/atom+xml")
             self.end_headers()

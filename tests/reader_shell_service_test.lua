@@ -405,6 +405,45 @@ end
 shell:prepareSearch()
 assert(shell.current_feed.search_url == base_url .. "/api/find?q=%s", "wrong search base")
 
+-- Advance the clock inside a single pending request, without restarting its worker.
+local UIManager = require("ui/uimanager")
+local time = require("ui/time")
+local schedule, tick = UIManager.scheduleIn
+UIManager.scheduleIn = function(_, delay, fn)
+    assert(delay == 1)
+    tick = fn
+end
+local expired = false
+Trapper.dismissableRunInSubprocess = function(_, _, widget)
+    local wait = widget.catalog_wait
+    widget.dismiss_callback = function() expired = true end
+    local function advance(seconds)
+        wait.started = time.now() - time.s(seconds)
+        tick()
+    end
+    advance(14)
+    assert(not wait.asking and wait.elapsed == 14)
+    advance(15)
+    assert(wait.asking and wait.deadline == 30)
+    shell:activate("wait-more")
+    assert(not expired and not wait.asking and wait.ask_at == 45)
+    advance(44)
+    assert(not wait.asking)
+    advance(45)
+    assert(wait.asking)
+    advance(59)
+    assert(not expired)
+    advance(60)
+    assert(expired)
+    return false
+end
+local finished, timeout = shell:requestCatalog(catalog.url, catalog, "Opening catalog")
+UIManager.scheduleIn = schedule
+assert(finished and not timeout.ok and not shell.catalog_wait and not shell.dismiss_callback)
+assert(shell:catalogFailureMessage(timeout) == shell:catalogFailureMessage({ code = "wantread" }))
+tick()
+assert(not shell.busy)
+
 local workers = 0
 Trapper.dismissableRunInSubprocess = function(_, task)
     workers = workers + 1

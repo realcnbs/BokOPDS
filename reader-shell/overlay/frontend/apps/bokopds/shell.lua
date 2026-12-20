@@ -16,6 +16,7 @@ local TextBoxWidget = require("ui/widget/textboxwidget")
 local TextWidget = require("ui/widget/textwidget")
 local Trapper = require("ui/trapper")
 local UIManager = require("ui/uimanager")
+local time = require("ui/time")
 local util = require("util")
 
 local Screen = Device.screen
@@ -34,6 +35,9 @@ local BUTTON_FONT_SIZE = 18
 local BUTTON_ICON_SIZE = 18
 local BUTTON_ICON_GAP = 6
 local MAX_RENDERED_IMAGE_BYTES = 4 * 1024 * 1024
+local ASK_AFTER = 15
+local ANSWER_WINDOW = 15
+local WAIT_MORE = 30
 local MAX_FEED_HISTORY = 16
 local MAX_PAGINATION_HISTORY = 8
 local MAX_CATALOG_PARENTS = 128
@@ -1050,13 +1054,35 @@ function Shell:drawStatus(bb)
 end
 
 function Shell:drawBusy(bb)
-    if not self.busy then return end
     -- A blocking operation owns the whole screen. Catalog headers may be 96
     -- or 124 logical pixels tall, so retaining a fixed 96-pixel strip cuts a
     -- deep breadcrumb header in two. Repaint and block the complete viewport
     -- for every request instead of relying on call sites to opt in.
     bb:paintRect(0, 0, self.dimen.w, self.dimen.h, LINE)
     self:addTarget(self:rect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT), "busy-block")
+    local wait = self.catalog_wait
+    if wait then
+        self:drawPanel(bb, self:rect(119, 392, 520, 240), 14, INK, PAPER, 3)
+        self:drawText(bb, self.busy .. "…", 139, 410, 480, 36, 21, true, INK, true)
+        local detail = string.format("%d s elapsed", wait.elapsed)
+        if wait.asking or wait.ask_at == CatalogService.MAX_CATALOG_WAIT then
+            detail = detail .. string.format("   ·   Stops in %d s", wait.deadline - wait.elapsed)
+        elseif wait.ask_at > ASK_AFTER then
+            detail = detail .. string.format("   ·   Asking again in %d s", wait.ask_at - wait.elapsed)
+        end
+        self:drawText(bb, detail, 139, 452, 480, 32, 18, false, MUTED, true)
+        if wait.asking then
+            self:drawText(bb, "Keep waiting?", 139, 493, 480, 38, 23, true, INK, true)
+            self:drawButton(bb, { x = 143, y = 548, w = 226, h = 60 },
+                "Cancel", "cancel-network", wait.cancel_selected)
+            self:drawButton(bb, { x = 389, y = 548, w = 226, h = 60 },
+                "Wait longer", "wait-more", not wait.cancel_selected)
+        else
+            self:drawButton(bb, { x = 213, y = 528, w = 332, h = 60 },
+                "Cancel request", "cancel-network", false, "close")
+        end
+        return
+    end
     local box = self:rect(189, 410, 380, 204)
     self:drawPanel(bb, box, 14, INK, PAPER, 3)
     for index = 0, 4 do
@@ -1609,6 +1635,7 @@ function Shell:paintTo(bb, x, y)
     end
     self.input_repaint = nil
     self.targets = {}
+    if self.busy then return self:drawBusy(bb) end
     bb:paintRect(x, y, self.dimen.w, self.dimen.h, PAPER)
     if self.screen == "offline" then self:drawOffline(bb)
     elseif self.screen == "catalogs" then self:drawCatalogs(bb)
@@ -1624,7 +1651,6 @@ function Shell:paintTo(bb, x, y)
     elseif self.screen == "download-complete" then self:drawDownloadComplete(bb)
     end
     self:drawStatus(bb)
-    self:drawBusy(bb)
 end
 
 function Shell:clearInputs()
@@ -1760,6 +1786,37 @@ function Shell:batchDownloadDirectory()
     return base:gsub("/+$", "") .. "/" .. name
 end
 
+function Shell:requestCatalog(url, catalog, label)
+    local wait = { started = time.now(), elapsed = 0, asking = false,
+        ask_at = ASK_AFTER, deadline = ASK_AFTER + ANSWER_WINDOW }
+    self.busy, self.catalog_wait = label, wait
+    self:invalidate("full")
+    UIManager:forceRePaint()
+    local function tick()
+        if self.catalog_wait ~= wait then return end
+        wait.elapsed = math.floor(time.to_s(time.since(wait.started)))
+        if wait.elapsed >= wait.deadline then
+            wait.expired = true
+            self.dismiss_callback()
+            return
+        end
+        local asking = wait.elapsed >= wait.ask_at
+        -- Refresh just the clock between changes to the available actions.
+        local region = asking ~= wait.asking and self:rect(119, 392, 520, 240)
+            or self:rect(139, 452, 480, 32)
+        wait.asking = asking
+        UIManager:setDirty(self, "ui", region)
+        UIManager:scheduleIn(1, tick)
+    end
+    UIManager:scheduleIn(1, tick)
+    local completed, response = Trapper:dismissableRunInSubprocess(
+        CatalogService.fetchTask(url, catalog.username, catalog.password, catalog.url), self)
+    UIManager:unschedule(tick)
+    self.busy, self.catalog_wait, self.dismiss_callback = nil, nil, nil
+    if wait.expired then return true, { ok = false, error = "timeout" } end
+    return completed, response
+end
+
 function Shell:prepareSearch()
     if self.current_feed.search_url then
         self:showSearch()
@@ -1771,14 +1828,8 @@ function Shell:prepareSearch()
         return
     end
     if self:deferUntilConnected(function() self:prepareSearch() end) then return end
-    self.busy = "Preparing search"
-    self:invalidate("full")
-    UIManager:forceRePaint()
     Trapper:wrap(function()
-        local completed, response = Trapper:dismissableRunInSubprocess(
-            CatalogService.fetchTask(descriptor_url, self.current_catalog.username,
-                self.current_catalog.password, self.current_catalog.url), self)
-        self.busy, self.dismiss_callback = nil, nil
+        local completed, response = self:requestCatalog(descriptor_url, self.current_catalog, "Preparing search")
         if not completed then
             self:setStatus("Search request cancelled", false)
             return
@@ -2050,15 +2101,10 @@ function Shell:loadFeed(url, catalog, title, force, preserve_history, navigation
     if self:deferUntilConnected(function()
         self:loadFeed(url, catalog, title, force, preserve_history, navigation_kind)
     end) then return end
-    self.busy = force and "Refreshing catalog" or
+    local label = force and "Refreshing catalog" or
         (navigation_kind == "append" and "Loading more books" or "Opening catalog")
-    self:invalidate("full")
-    UIManager:forceRePaint()
     Trapper:wrap(function()
-        local completed, response = Trapper:dismissableRunInSubprocess(
-            CatalogService.fetchTask(url, catalog.username, catalog.password, catalog.url), self)
-        self.busy = nil
-        self.dismiss_callback = nil
+        local completed, response = self:requestCatalog(url, catalog, label)
         if not completed then
             self.pending_up_parent = nil
             self.pending_append_offset = nil
@@ -2407,6 +2453,16 @@ function Shell:activate(action)
             self.compatibility_warning_id = nil
         end
         self:clearStatus()
+    elseif action == "wait-more" and self.catalog_wait and self.catalog_wait.asking then
+        local wait = self.catalog_wait
+        wait.elapsed = math.floor(time.to_s(time.since(wait.started)))
+        wait.ask_at = wait.elapsed + WAIT_MORE
+        if wait.ask_at + ANSWER_WINDOW > CatalogService.MAX_CATALOG_WAIT then
+            wait.ask_at = CatalogService.MAX_CATALOG_WAIT
+        end
+        wait.deadline = math.min(wait.ask_at + ANSWER_WINDOW, CatalogService.MAX_CATALOG_WAIT)
+        wait.asking, wait.cancel_selected = false, false
+        self:invalidate("ui")
     elseif action == "cancel-network" and self.dismiss_callback then self.dismiss_callback()
     elseif action == "save-catalog" then self:saveCatalog()
     elseif action == "save-bookmark-name" then self:saveBookmarkName()
@@ -2839,6 +2895,7 @@ function Shell:showDemo(screen_name)
         elseif screen_name == "busy" then
             self.screen = "catalogs"
             self.busy = "Opening catalog"
+            self.catalog_wait = { elapsed = 17, asking = true, ask_at = 15, deadline = 30 }
         elseif screen_name == "download-complete" or
                 screen_name == "download-complete-page2" then
             self.screen = "download-complete"
@@ -3447,20 +3504,25 @@ function Shell:runSelfTest(report_path)
 end
 
 function Shell:runCancellationTest(report_path, slow_url)
-    self.busy = "Opening catalog"
-    self:invalidate("full")
-    UIManager:forceRePaint()
     Trapper:wrap(function()
-        local cancel_when_ready
-        cancel_when_ready = function()
-            if self.dismiss_callback then self.dismiss_callback()
-            else UIManager:scheduleIn(0.05, cancel_when_ready) end
-        end
-        UIManager:scheduleIn(0.2, cancel_when_ready)
-        local completed = Trapper:dismissableRunInSubprocess(
-            CatalogService.fetchTask(slow_url, "", ""), self)
-        self.busy, self.dismiss_callback = nil, nil
-        assert(not completed, "slow network action was not cancelled")
+        UIManager:scheduleIn(0.2, function() self:activate("cancel-network") end)
+        local completed = self:requestCatalog(slow_url, {}, "Opening catalog")
+        assert(not completed and not self.catalog_wait, "slow network action was not cancelled")
+
+        local extended = false
+        UIManager:scheduleIn(16.5, function()
+            assert(self.catalog_wait.asking and self.catalog_wait.elapsed >= ASK_AFTER)
+            for _, target in ipairs(self.targets) do
+                if target.action == "wait-more" then
+                    self:onTap(nil, { pos = { x = target.rect.x + 5, y = target.rect.y + 5 } })
+                    extended = not self.catalog_wait.asking
+                    return
+                end
+            end
+        end)
+        local finished, response = self:requestCatalog(slow_url, {}, "Opening catalog")
+        assert(extended and finished and response.ok and not self.catalog_wait,
+            "the original slow request did not finish after extending")
         local report = assert(io.open(report_path, "w"))
         report:write("reader-shell-cancellation-test: ok\n")
         report:close()

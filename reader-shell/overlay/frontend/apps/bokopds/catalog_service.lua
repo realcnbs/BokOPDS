@@ -531,6 +531,9 @@ function CatalogService.parse(body, source_url)
     return nil, "Catalog response is not OPDS"
 end
 
+-- Keep the same socket open while the reader decides whether to wait.
+CatalogService.MAX_CATALOG_WAIT = 180
+
 function CatalogService.fetchTask(request_url, username, password, auth_origin)
     return function()
         local response = SecureHttp.request({
@@ -542,8 +545,8 @@ function CatalogService.fetchTask(request_url, username, password, auth_origin)
             username = username,
             password = password,
             auth_origin = auth_origin or request_url,
-            block_timeout = 15,
-            total_timeout = 60,
+            block_timeout = CatalogService.MAX_CATALOG_WAIT,
+            total_timeout = CatalogService.MAX_CATALOG_WAIT,
             max_bytes = 4 * 1024 * 1024,
         })
         return response

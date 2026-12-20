@@ -56,6 +56,11 @@ reach the server and verify its certificate. Enter the username and password
 in their separate fields. Anyone with access to the reader's storage can read
 saved credentials.
 
+If a catalog or search takes 15 seconds, BokOPDS asks whether to keep waiting.
+Choose **Wait longer** within 15 seconds to keep the same request running.
+The prompt returns after another 30 seconds. You can cancel at any time.
+Each request stops after three minutes at most.
+
 ## Need help?
 
 - Check whether your reader is listed in [Supported devices](COMPATIBILITY.md).
