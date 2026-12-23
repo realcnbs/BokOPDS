@@ -158,9 +158,22 @@ local function boundedTableSink(chunks, maximum)
     end
 end
 
-local function boundedFileSink(file, maximum)
+local function boundedFileSink(file, maximum, on_progress)
     local total = 0
+    local last_bytes = -1
+    local last_time = 0
     local timed_sink = socketutil.file_sink(file)
+    local function notify(force)
+        if not on_progress then return end
+        local now = socket.gettime()
+        if force or (total - last_bytes >= 16384) or (now - last_time >= 0.1) then
+            if total ~= last_bytes then
+                last_bytes = total
+                last_time = now
+                pcall(on_progress, total)
+            end
+        end
+    end
     return function(chunk, err)
         if chunk then
             total = total + #chunk
@@ -168,6 +181,9 @@ local function boundedFileSink(file, maximum)
                 file:close()
                 return nil, "response is too large"
             end
+            notify(false)
+        else
+            notify(true)
         end
         return timed_sink(chunk, err)
     end
@@ -179,7 +195,7 @@ local function oneRequest(options, request_url)
     if options.output_path then
         file = io.open(options.output_path, "wb")
         if not file then return nil, nil, nil, "could not open download file" end
-        sink = boundedFileSink(file, options.max_bytes)
+        sink = boundedFileSink(file, options.max_bytes, options.on_progress)
     else
         chunks = {}
         sink = boundedTableSink(chunks, options.max_bytes)

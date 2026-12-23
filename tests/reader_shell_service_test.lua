@@ -363,4 +363,207 @@ assert(#long_name <= 180 and long_name:match("%.epub$") and
     not long_name:find("[/\\:*?\"<>|]"),
     "long or filesystem-unsafe filename was not safely shortened")
 
+-- KEPUB format recognition, conversion, and progress reporting
+local KepubConverter = require("apps/bokopds/kepub_converter")
+local Archiver = require("ffi/archiver")
+
+assert(CatalogService.isKepub({ href = base_url .. "/books/test.kepub.epub", type = "application/epub+zip" }),
+    "isKepub did not detect .kepub.epub extension")
+assert(CatalogService.isKepub({ href = base_url .. "/books/test.epub", type = "application/x-kobo-epub+zip" }),
+    "isKepub did not detect Kobo EPUB media type")
+assert(CatalogService.formatName({ href = base_url .. "/books/test.kepub.epub", type = "application/epub+zip" }) == "KEPUB",
+    "formatName did not return KEPUB for .kepub.epub")
+assert(CatalogService.formatName({ href = base_url .. "/books/test.epub", type = "application/epub+zip" }) == "EPUB",
+    "formatName did not return EPUB for standard EPUB")
+assert(CatalogService.isConvertibleEpub({ href = base_url .. "/books/test.epub", type = "application/epub+zip" }),
+    "standard EPUB should be convertible")
+assert(not CatalogService.isConvertibleEpub({ href = base_url .. "/books/test.kepub.epub", type = "application/x-kobo-epub+zip" }),
+    "native KEPUB should not be marked convertible")
+assert(not CatalogService.isConvertibleEpub({ href = base_url .. "/books/test.pdf", type = "application/pdf" }),
+    "PDF should not be marked convertible")
+assert(CatalogService.suggestedFilename({
+    href = base_url .. "/books/test.epub",
+    type = "application/epub+zip",
+    book_author = "Alex Author",
+    book_title = "Converted Book",
+    convert_to_kepub = true,
+}) == "Alex Author - Converted Book.kepub.epub",
+    "converted EPUB filename did not use .kepub.epub extension")
+assert(CatalogService.suggestedFilename({
+    href = base_url .. "/books/Native%20Book.kepub.epub",
+    type = "application/x-kobo-epub+zip",
+}) == "Native Book.kepub.epub",
+    "native KEPUB URL filename duplicated extension")
+local pdf_plan = CatalogService.planDownload({
+    href = base_url .. "/books/test.pdf",
+    type = "application/pdf",
+    book_title = "Manual",
+}, download_dir, { convert_to_kepub = true })
+assert(pdf_plan.convert_to_kepub == false and pdf_plan.destination_path:match("%.pdf$"),
+    "planDownload applied KEPUB conversion to a PDF")
+
+-- transformXhtml tests
+local raw_xhtml = [[<?xml version="1.0" encoding="UTF-8"?>
+<html><head><title>Test</title></head>
+<body>
+<h1>Title</h1>
+<p>First sentence. Second sentence! &amp; third &mdash; Café… «Bonjour!»</p>
+<p>Break<br/>and<i/>and<a id="x"/>end.</p>
+<p><img src="c.png" alt="Cover"/></p>
+<pre><code>keep raw. code.</code></pre>
+<svg><rect width="1" height="1"/></svg>
+<ul><li>Item one.</li></ul>
+<table><tr><td>Cell.</td></tr></table>
+</body></html>]]
+local transformed = KepubConverter.transformXhtml(raw_xhtml)
+assert(transformed:find('class="kobostylehacks"', 1, true), "missing kobostylehacks style")
+assert(transformed:find('<div id="book-columns"><div id="book-inner">', 1, true), "missing Kobo body wrappers")
+assert(transformed:find('</div></div></body>', 1, true), "missing closing Kobo body wrappers")
+assert(transformed:find('<span class="koboSpan" id="kobo%.[0-9]+%.1">First sentence%.</span>'),
+    "missing sentence 1 koboSpan")
+assert(transformed:find('<span class="koboSpan" id="kobo%.[0-9]+%.2">Second sentence!</span>'),
+    "missing sentence 2 koboSpan")
+assert(transformed:find('<span class="koboSpan" id="kobo%.[0-9]+%.3">&amp; third &mdash; Café…</span>'),
+    "entities or UTF-8 ellipsis span mismatch")
+assert(transformed:find('<span class="koboSpan" id="kobo%.[0-9]+%.4">«Bonjour!»</span>'),
+    "UTF-8 guillemet sentence span mismatch")
+assert(transformed:find('<br/>', 1, true), "void tag <br/> was expanded")
+assert(transformed:find('<i></i>', 1, true), "self-closing <i> was not expanded")
+assert(transformed:find('<a id="x"></a>', 1, true), "self-closing <a> was not expanded")
+assert(transformed:find('<span class="koboSpan" id="kobo%.[0-9]+%.1"><img src="c%.png" alt="Cover"/></span>'),
+    "img was not wrapped in koboSpan")
+assert(transformed:find('<pre><code>keep raw. code.</code></pre>', 1, true),
+    "pre/code subtree should not receive koboSpan")
+assert(transformed:find('<svg><rect width="1" height="1"/></svg>', 1, true),
+    "svg self-closing element should stay untouched")
+assert(not transformed:find('<ul>%s*<span'), "span injected directly inside <ul>")
+assert(not transformed:find('<table>%s*<span'), "span injected directly inside <table>")
+assert(not transformed:find('<tr>%s*<span'), "span injected directly inside <tr>")
+assert(KepubConverter.transformXhtml(transformed) == transformed,
+    "transformXhtml is not idempotent")
+
+-- transformOpf tests
+local opf_v2 = [[<package><metadata><meta content="img-cov" name="cover"/></metadata><manifest><item id="img-cov" href="cover.jpg" media-type="image/jpeg"/></manifest></package>]]
+local opf_out = KepubConverter.transformOpf(opf_v2)
+assert(opf_out:find('properties="cover-image"', 1, true),
+    "transformOpf did not add cover-image property (reversed meta attrs)")
+assert(KepubConverter.transformOpf(opf_out) == opf_out,
+    "transformOpf is not idempotent")
+
+local opf_existing_props = [[<package><metadata><meta name="cover" content="c1"/></metadata><manifest><item id="c1" href="c.jpg" media-type="image/jpeg" properties="foo"/></manifest></package>]]
+local opf_existing_out = KepubConverter.transformOpf(opf_existing_props)
+assert(opf_existing_out:find('properties="foo cover-image"', 1, true),
+    "transformOpf did not append cover-image to existing properties")
+
+-- convertFile end-to-end tests via downloaded sample.epub
+local sample_progress_path = download_dir .. "/sample.progress"
+local sample_acq = CatalogService.planDownload({
+    href = base_url .. "/books/sample.epub",
+    type = "application/epub+zip",
+    book_author = "Sample Author",
+    book_title = "Sample Book",
+    length = 2040,
+}, download_dir, { convert_to_kepub = true })
+local sample_dl = CatalogService.downloadTask(sample_acq, download_dir, "", "", base_url, sample_progress_path)()
+assert(sample_dl.ok and sample_dl.converted_kepub == true,
+    "sample.epub KEPUB download/conversion failed: " .. tostring(sample_dl.error))
+assert(sample_dl.path:match("Sample Author %- Sample Book%.kepub%.epub$"),
+    "converted file did not receive .kepub.epub name: " .. tostring(sample_dl.path))
+assert(not lfs.attributes(sample_acq.partial_path, "mode") and
+    not lfs.attributes(sample_acq.convert_partial_path, "mode"),
+    "leftover .bokopds.part files after conversion")
+local last_progress = CatalogService.readProgress(sample_progress_path)
+assert(last_progress and last_progress.phase == "finalizing" and last_progress.percent == 100,
+    "progress file did not record finalizing 100%")
+CatalogService.removeProgress(sample_progress_path)
+assert(not lfs.attributes(sample_progress_path, "mode"), "removeProgress did not delete file")
+
+-- Verify converted KEPUB ZIP structure: entry #1 is uncompressed mimetype
+local raw_zip = assert(io.open(sample_dl.path, "rb"))
+local zip_header = raw_zip:read(128)
+raw_zip:close()
+local b1, b2, b3, b4 = zip_header:byte(1, 4)
+assert(b1 == 0x50 and b2 == 0x4b and b3 == 0x03 and b4 == 0x04,
+    "converted KEPUB does not start with ZIP local header")
+local method_lo, method_hi = zip_header:byte(9, 10)
+assert(method_lo == 0 and method_hi == 0,
+    "first ZIP entry (mimetype) is not stored uncompressed")
+local fn_lo, fn_hi = zip_header:byte(27, 28)
+local fn_len = fn_lo + fn_hi * 256
+assert(zip_header:sub(31, 30 + fn_len) == "mimetype",
+    "first ZIP entry is not named mimetype")
+
+local verify_reader = Archiver.Reader:new()
+assert(verify_reader:open(sample_dl.path), "could not open converted KEPUB")
+local found_ch1, found_opf, found_css = false, false, false
+for entry in verify_reader:iterate() do
+    local data = tonumber(entry.size) == 0 and "" or verify_reader:extractToMemory(entry.path)
+    if entry.path == "OEBPS/ch1.xhtml" then
+        found_ch1 = true
+        assert(data:find('id="book-columns"', 1, true) and
+            data:find('class="koboSpan"', 1, true) and
+            data:find('class="kobostylehacks"', 1, true),
+            "ch1.xhtml in KEPUB was not transformed")
+    elseif entry.path == "OEBPS/content.opf" then
+        found_opf = true
+        assert(data:find('properties="cover-image"', 1, true),
+            "content.opf in KEPUB did not receive cover-image property")
+    elseif entry.path == "OEBPS/style.css" then
+        found_css = true
+        assert(data == "body { font-family: serif; }\np { margin: 0.5em 0; }\n",
+            "non-XHTML CSS file was modified during conversion")
+    end
+end
+verify_reader:close()
+assert(found_ch1 and found_opf and found_css, "converted KEPUB missed expected entries")
+
+-- Verify monotonic progress callbacks directly on convertFile
+local sample_copy_in = download_dir .. "/direct-in.epub"
+local sample_copy_out = download_dir .. "/direct-out.kepub.epub"
+local src_f = assert(io.open(sample_dl.path, "rb"))
+local src_bytes = src_f:read("*a")
+src_f:close()
+local dst_f = assert(io.open(sample_copy_in, "wb"))
+dst_f:write(src_bytes)
+dst_f:close()
+local progress_events = {}
+local conv_res = KepubConverter.convertFile(sample_copy_in, sample_copy_out, function(info)
+    table.insert(progress_events, info)
+end)
+assert(conv_res.ok and conv_res.chapters == 2, "direct convertFile failed")
+assert(#progress_events >= 3 and progress_events[1].percent == 0 and
+    progress_events[#progress_events].percent == 100,
+    "convertFile progress events did not span 0..100")
+for i = 2, #progress_events do
+    assert(progress_events[i].percent >= progress_events[i - 1].percent,
+        "convertFile progress percent moved backwards")
+end
+
+-- Non-ZIP EPUB (1.epub fixture) must fail cleanly without leaving output/part files
+local bad_acq = CatalogService.planDownload({
+    href = base_url .. "/books/1.epub",
+    type = "application/epub+zip",
+    book_author = "Bad",
+    book_title = "Fixture",
+}, download_dir, { convert_to_kepub = true })
+local bad_dl = CatalogService.downloadTask(bad_acq, download_dir, "", "", base_url)()
+assert(not bad_dl.ok and tostring(bad_dl.error):find("KEPUB conversion failed", 1, true),
+    "non-ZIP EPUB should fail KEPUB conversion cleanly")
+assert(not lfs.attributes(bad_acq.destination_path, "mode") and
+    not lfs.attributes(bad_acq.partial_path, "mode") and
+    not lfs.attributes(bad_acq.convert_partial_path, "mode"),
+    "failed KEPUB conversion left output or partial files")
+
+-- Path-traversal archive must be rejected cleanly
+local unsafe_zip = download_dir .. "/unsafe.epub"
+local unsafe_out = download_dir .. "/unsafe.kepub.epub"
+local uw = Archiver.Writer:new()
+assert(uw:open(unsafe_zip, "zip"))
+assert(uw:addFileFromMemory("../evil.xhtml", "<html/>"))
+uw:close()
+local unsafe_res = KepubConverter.convertFile(unsafe_zip, unsafe_out)
+assert(not unsafe_res.ok and tostring(unsafe_res.error):find("unsafe path", 1, true) and
+    not lfs.attributes(unsafe_out, "mode"),
+    "convertFile accepted a path-traversal archive")
+
 print("reader-shell-service-test: ok")

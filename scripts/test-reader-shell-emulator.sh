@@ -150,7 +150,7 @@ if [ -e "${test_root}/orphan-marker" ]; then
 fi
 
 mkdir -p "${project_dir}/build/reader-shell-screenshots"
-for screen in home offline form search feed feed-scroll selection batch-download batch-folder bulk-busy download-complete download-complete-page2 preferences detail detail-scroll bookmarks bookmark-rename bookmark-feed busy; do
+for screen in home offline form search feed feed-scroll selection batch-download batch-folder bulk-busy kepub-busy download-complete download-complete-page2 preferences detail detail-scroll bookmarks bookmark-rename bookmark-feed busy; do
     profile="${test_root}/visual-${screen}"
     mkdir -p "${profile}"
     cp "${project_dir}/reader-shell/emulator/settings.reader.lua" "${profile}/settings.reader.lua"
@@ -179,6 +179,14 @@ busy_body=$(magick "${project_dir}/build/reader-shell-screenshots/bulk-busy.png"
     -format '%[pixel:p{10,180}]' info:)
 if [ "${busy_top}" != "${busy_body}" ]; then
     echo "bulk busy overlay does not cover the complete screen" >&2
+    exit 1
+fi
+kepub_top=$(magick "${project_dir}/build/reader-shell-screenshots/kepub-busy.png" \
+    -format '%[pixel:p{10,10}]' info:)
+kepub_body=$(magick "${project_dir}/build/reader-shell-screenshots/kepub-busy.png" \
+    -format '%[pixel:p{10,180}]' info:)
+if [ "${kepub_top}" != "${kepub_body}" ]; then
+    echo "kepub busy overlay does not cover the complete screen" >&2
     exit 1
 fi
 

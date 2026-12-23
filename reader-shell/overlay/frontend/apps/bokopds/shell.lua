@@ -39,6 +39,7 @@ local MAX_CATALOG_PARENTS = 128
 local MAX_HISTORY_ENTRIES = 700
 local MAX_AGGREGATED_ENTRIES = 140
 local MAX_AUTO_APPEND_PAGES = 5
+local PREFERENCES_LANGUAGE_ROWS = 6
 local LANGUAGE_OPTIONS = {
     { "en", "English" }, { "ru", "Russian" }, { "uk", "Ukrainian" },
     { "fr", "French" }, { "de", "German" }, { "es", "Spanish" },
@@ -140,6 +141,13 @@ function Shell:init()
     self.cover_cache = self.settings:readSetting("cover_cache", {})
     self.preferred_languages = self.settings:readSetting("preferred_languages", {})
     self.known_languages = self.settings:readSetting("known_languages", {})
+    self.convert_epub_to_kepub = self.settings:readSetting("convert_epub_to_kepub", false) == true
+    self.progress_seq = 0
+    self.busy_detail = nil
+    self.busy_progress = nil
+    self.busy_pulse = 0
+    self.progress_poll_task = nil
+    self.active_progress_path = nil
     self.targets = {}
     self.services = {}
     self.network_manager = self.network_manager or NetworkMgr
@@ -447,6 +455,7 @@ function Shell:saveState()
     self.settings:saveSetting("cover_cache", self.cover_cache)
     self.settings:saveSetting("preferred_languages", self.preferred_languages)
     self.settings:saveSetting("known_languages", self.known_languages)
+    self.settings:saveSetting("convert_epub_to_kepub", self.convert_epub_to_kepub)
     self.settings:flush()
 end
 
@@ -553,7 +562,7 @@ function Shell:entrySelectionKey(entry)
 end
 
 function Shell:preferredAcquisition(entry)
-    local ranks = { EPUB = 1, PDF = 2, FB2 = 3 }
+    local ranks = { KEPUB = 1, EPUB = 2, PDF = 3, FB2 = 4 }
     local best, best_rank
     for _, acquisition in ipairs(entry.acquisitions or {}) do
         local rank = ranks[CatalogService.formatName(acquisition)] or 10
@@ -1062,6 +1071,84 @@ function Shell:drawStatus(bb)
     self:addTarget(rect, "dismiss-status")
 end
 
+function Shell:makeProgressPath()
+    self.progress_seq = (self.progress_seq or 0) + 1
+    local pid = 0
+    local ok, ffi = pcall(require, "ffi")
+    if ok and ffi and ffi.C and ffi.C.getpid then
+        local pid_ok, val = pcall(function() return tonumber(ffi.C.getpid()) end)
+        if pid_ok and val then pid = val end
+    end
+    local tmp_dir = (os.getenv("TMPDIR") or "/tmp"):gsub("/+$", "")
+    return string.format("%s/bokopds-progress-%d-%d.txt", tmp_dir, pid, self.progress_seq)
+end
+
+function Shell:applyProgressUpdate(update, batch_prefix, download_title)
+    if type(update) ~= "table" then return false end
+    local prefix = batch_prefix or ""
+    local new_title
+    if update.phase == "downloading" then
+        new_title = prefix .. (download_title or "Downloading EPUB")
+    elseif update.phase == "reading" or update.phase == "converting" or
+            update.phase == "finalizing" then
+        new_title = prefix .. "Converting to KEPUB"
+    else
+        new_title = self.busy or (prefix .. "Working")
+    end
+    local new_detail = update.detail or "Please wait"
+    local new_progress = nil
+    if type(update.percent) == "number" then
+        new_progress = math.max(0, math.min(1, update.percent / 100))
+    end
+    local old_pct = type(self.busy_progress) == "number" and
+        math.floor(self.busy_progress * 100 + 0.5) or nil
+    local new_pct = type(new_progress) == "number" and
+        math.floor(new_progress * 100 + 0.5) or nil
+    local changed = (new_title ~= self.busy) or
+        (new_detail ~= self.busy_detail) or
+        (new_pct ~= old_pct)
+    if new_progress == nil and new_detail ~= self.busy_detail then
+        self.busy_pulse = ((self.busy_pulse or 0) + 1) % 5
+        changed = true
+    end
+    self.busy = new_title
+    self.busy_detail = new_detail
+    self.busy_progress = new_progress
+    return changed
+end
+
+function Shell:startProgressPolling(progress_path, batch_prefix, download_title)
+    self:stopProgressPolling()
+    self.active_progress_path = progress_path
+    self.busy_pulse = 0
+    local poll
+    poll = function()
+        if self.active_progress_path ~= progress_path then return end
+        local update = CatalogService.readProgress(progress_path)
+        if update and self:applyProgressUpdate(update, batch_prefix, download_title) then
+            self:invalidate("ui")
+        end
+        self.progress_poll_task = poll
+        UIManager:scheduleIn(0.15, poll)
+    end
+    self.progress_poll_task = poll
+    UIManager:scheduleIn(0.15, poll)
+end
+
+function Shell:stopProgressPolling()
+    if self.progress_poll_task then
+        UIManager:unschedule(self.progress_poll_task)
+        self.progress_poll_task = nil
+    end
+    if self.active_progress_path then
+        CatalogService.removeProgress(self.active_progress_path)
+        self.active_progress_path = nil
+    end
+    self.busy_detail = nil
+    self.busy_progress = nil
+    self.busy_pulse = 0
+end
+
 function Shell:drawBusy(bb)
     if not self.busy then return end
     -- A blocking operation owns the whole screen. Catalog headers may be 96
@@ -1070,15 +1157,33 @@ function Shell:drawBusy(bb)
     -- for every request instead of relying on call sites to opt in.
     bb:paintRect(0, 0, self.dimen.w, self.dimen.h, LINE)
     self:addTarget(self:rect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT), "busy-block")
-    local box = self:rect(189, 410, 380, 204)
+    local box = self:rect(139, 388, 480, 248)
     self:drawPanel(bb, box, 14, INK, PAPER, 3)
-    for index = 0, 4 do
-        local block = self:rect(293 + index * 30, 432, 22, 7)
-        self:drawPanel(bb, block, 3, nil, index < 3 and INK or LINE, 0)
+    if type(self.busy_progress) == "number" then
+        local ratio = math.max(0, math.min(1, self.busy_progress))
+        local track = self:rect(175, 420, 408, 18)
+        self:drawPanel(bb, track, 6, INK, PAPER, 2)
+        local fill_w = math.floor(404 * ratio + 0.5)
+        if fill_w > 0 then
+            local fill = self:rect(177, 422, fill_w, 14)
+            self:drawPanel(bb, fill, 4, nil, INK, 0)
+        end
+    else
+        local shift = (self.busy_pulse or 0) % 5
+        for index = 0, 4 do
+            local active = ((index - shift) % 5) < 3
+            local block = self:rect(307 + index * 30, 424, 22, 8)
+            self:drawPanel(bb, block, 3, nil, active and INK or LINE, 0)
+        end
     end
-    self:drawText(bb, self.busy .. "…", 211, 457, 336, 38, 21, true, INK, true)
-    self:drawText(bb, "Please wait", 211, 494, 336, 24, 16, false, MUTED, true)
-    self:drawButton(bb, { x = 213, y = 536, w = 332, h = 54 },
+    local title = self.busy
+    if self.busy_progress == nil and title:sub(-3) ~= "…" then
+        title = title .. "…"
+    end
+    self:drawText(bb, title, 161, 454, 436, 38, 21, true, INK, true)
+    self:drawText(bb, self.busy_detail or "Please wait",
+        161, 496, 436, 28, 16, false, MUTED, true)
+    self:drawButton(bb, { x = 213, y = 552, w = 332, h = 54 },
         "Cancel request", "cancel-network", false, "close")
 end
 
@@ -1141,13 +1246,27 @@ end
 
 function Shell:drawPreferences(bb)
     self:drawHeader(bb, "Preferences", false)
-    self:drawText(bb, "PREFERRED BOOK LANGUAGES", 24, 116, 710, 24,
+    self:drawText(bb, "DOWNLOAD FORMAT", 24, 108, 710, 22,
         16, false, MUTED, false)
-    self:drawText(bb, "Books without language metadata remain visible.", 24, 140, 710, 26,
+    local kepub_checked = self.convert_epub_to_kepub == true
+    local kepub_card = self:rect(24, 136, 710, 80)
+    self:drawPanel(bb, kepub_card, 11, kepub_checked and INK or LINE, PAPER,
+        kepub_checked and 2 or 1)
+    local kepub_box = self:rect(42, 158, 36, 36)
+    self:drawPanel(bb, kepub_box, 5, INK, kepub_checked and INK or PAPER, 2)
+    if kepub_checked then self:drawIcon(bb, "check", self:rect(48, 164, 24, 24), true) end
+    self:drawText(bb, "Convert EPUB to KEPUB", 96, 148, 590, 32, 21, true, INK, false)
+    self:drawText(bb, "Convert EPUB downloads to .kepub.epub on device",
+        96, 181, 590, 24, 15, false, MUTED, false)
+    self:addTarget(kepub_card, "toggle-kepub-default")
+
+    self:drawText(bb, "PREFERRED BOOK LANGUAGES", 24, 232, 710, 22,
+        16, false, MUTED, false)
+    self:drawText(bb, "Books without language metadata remain visible.", 24, 256, 710, 24,
         15, false, MUTED, false)
     local options = self:languageOptions()
     local preferred = self:preferredLanguageSet()
-    local rows = 7
+    local rows = PREFERENCES_LANGUAGE_ROWS
     local total_rows = #options + 1
     local offset = math.min(self.scroll_offsets.preferences,
         math.max(0, total_rows - rows))
@@ -1158,15 +1277,15 @@ function Shell:drawPreferences(bb)
         if option_index == 1 then code, label = "all", "All languages"
         else code, label = options[option_index - 1][1], options[option_index - 1][2] end
         local checked = code == "all" and #(self.preferred_languages or {}) == 0 or preferred[code]
-        local y = 174 + (slot - 1) * 92
-        local card = self:rect(24, y, 710, 82)
+        local y = 290 + (slot - 1) * 88
+        local card = self:rect(24, y, 710, 78)
         self:drawPanel(bb, card, 11, checked and INK or LINE, PAPER, checked and 2 or 1)
-        local box = self:rect(42, y + 23, 36, 36)
+        local box = self:rect(42, y + 21, 36, 36)
         self:drawPanel(bb, box, 5, INK, checked and INK or PAPER, 2)
-        if checked then self:drawIcon(bb, "check", self:rect(48, y + 29, 24, 24), true) end
-        self:drawText(bb, label, 96, y + 12, 510, 34, 21, true, INK, false)
+        if checked then self:drawIcon(bb, "check", self:rect(48, y + 27, 24, 24), true) end
+        self:drawText(bb, label, 96, y + 10, 510, 32, 21, true, INK, false)
         self:drawText(bb, code == "all" and "No filtering" or code:upper(),
-            96, y + 47, 510, 22, 15, false, MUTED, false)
+            96, y + 43, 510, 22, 15, false, MUTED, false)
         self:addTarget(card, "language:" .. code)
     end
     local can_previous = offset > 0
@@ -1400,18 +1519,46 @@ function Shell:drawDetail(bb)
     self:drawText(content_bb, "AVAILABLE FORMATS", 24, contentY(formats_y),
         710, 24, 16, false, MUTED, false)
     local preferred, other = {}, {}
+    local has_native_kepub = false
     for index, acquisition in ipairs(entry.acquisitions or {}) do
         acquisition._index = index
         local name = CatalogService.formatName(acquisition)
-        if name == "EPUB" or name == "PDF" then table.insert(preferred, acquisition)
-        else table.insert(other, acquisition) end
+        if name == "KEPUB" then has_native_kepub = true end
+        if name == "KEPUB" or name == "EPUB" or name == "PDF" then
+            table.insert(preferred, acquisition)
+        else
+            table.insert(other, acquisition)
+        end
     end
     local button_y = formats_y + 34
     for _, acquisition in ipairs(preferred) do
-        self:drawButton(content_bb, { x = 24, y = contentY(button_y), w = 710, h = 58 },
-            "Download " .. CatalogService.formatName(acquisition),
-            "download:" .. acquisition._index, true, "bok-download")
-        button_y = button_y + 68
+        local name = CatalogService.formatName(acquisition)
+        if name == "EPUB" and not has_native_kepub then
+            if self.convert_epub_to_kepub then
+                self:drawButton(content_bb, { x = 24, y = contentY(button_y), w = 710, h = 58 },
+                    "Download as KEPUB",
+                    "download-kepub:" .. acquisition._index, true, "bok-download")
+                button_y = button_y + 68
+                self:drawButton(content_bb, { x = 24, y = contentY(button_y), w = 710, h = 56 },
+                    "Download EPUB",
+                    "download:" .. acquisition._index, false, "bok-download")
+                button_y = button_y + 66
+            else
+                self:drawButton(content_bb, { x = 24, y = contentY(button_y), w = 710, h = 58 },
+                    "Download EPUB",
+                    "download:" .. acquisition._index, true, "bok-download")
+                button_y = button_y + 68
+                self:drawButton(content_bb, { x = 24, y = contentY(button_y), w = 710, h = 56 },
+                    "Download as KEPUB",
+                    "download-kepub:" .. acquisition._index, false, "bok-download")
+                button_y = button_y + 66
+            end
+        else
+            self:drawButton(content_bb, { x = 24, y = contentY(button_y), w = 710, h = 58 },
+                "Download " .. name,
+                "download:" .. acquisition._index, true, "bok-download")
+            button_y = button_y + 68
+        end
     end
     if #other > 0 then
         self:drawButton(content_bb, { x = 24, y = contentY(button_y), w = 710, h = 56 },
@@ -1490,6 +1637,22 @@ function Shell:drawBatchDownload(bb)
     self:drawButton(bb, { x = 24, y = 492, w = 300, h = 56 },
         "Change save location", "batch-location-edit", false, "edit")
     self:drawText(bb, "Optional", 344, 503, 180, 34, 16, false, MUTED, false)
+    if self:batchHasEpub() then
+        self:drawText(bb, "FORMAT", 24, 576, 710, 24, 16, false, MUTED, false)
+        local checked = self.batch_convert_kepub == true
+        local card = self:rect(24, 608, 710, 86)
+        self:drawPanel(bb, card, 11, checked and INK or LINE, PAPER,
+            checked and 2 or 1)
+        local box = self:rect(44, 633, 36, 36)
+        self:drawPanel(bb, box, 5, INK, checked and INK or PAPER, 2)
+        if checked then
+            self:drawIcon(bb, "check", self:rect(50, 639, 24, 24), true)
+        end
+        self:drawText(bb, "Convert EPUBs to KEPUB", 102, 620, 590, 32, 21, true, INK, false)
+        self:drawText(bb, "Save selected EPUB books as .kepub.epub",
+            102, 654, 590, 24, 15, false, MUTED, false)
+        self:addTarget(card, "batch-toggle-kepub")
+    end
     self:drawBottomActions(bb, "Download " .. count .. " books",
         "batch-download-start", "bok-download")
 end
@@ -1581,7 +1744,7 @@ function Shell:drawDownloadComplete(bb)
         self:drawIcon(bb, "book.opened", self:rect(42, y + 17, 38, 38))
         self:drawText(bb, file.name or "Book", 98, y + 3, 500, 32,
             19, true, INK, false)
-        self:drawText(bb, "Downloaded file",
+        self:drawText(bb, file.converted_kepub and "Converted to KEPUB" or "Downloaded file",
             98, y + 34, 500, 25, 14, false, MUTED, false)
         self:drawText(bb, formatBytes(file.size), 604, y + 16, 104, 30,
             16, false, MUTED, true)
@@ -1731,15 +1894,27 @@ function Shell:suggestBatchFolderName()
     return name
 end
 
+function Shell:batchHasEpub()
+    for _, key in ipairs(self.selection_order or {}) do
+        local item = self.selected_entries[key]
+        if item and CatalogService.isConvertibleEpub(item.acquisition) then
+            return true
+        end
+    end
+    return false
+end
+
 function Shell:showBatchDownload()
     if self:selectedCount() == 0 then return end
     self:clearInputs()
     self.batch_download_location = "current"
     self.batch_folder_name = self:suggestBatchFolderName()
     self.batch_download_editing_location = false
+    self.batch_convert_kepub = self.convert_epub_to_kepub == true
     if self:selectedCount() == 1 then
         self.screen = "feed"
-        self:downloadSelected(self:catalogDownloadDirectory(self.current_catalog))
+        self:downloadSelected(self:catalogDownloadDirectory(self.current_catalog),
+            self.batch_convert_kepub)
         return
     end
     self.screen = "batch-download"
@@ -2118,19 +2293,31 @@ function Shell:loadFeed(url, catalog, title, force, preserve_history, navigation
     end)
 end
 
-function Shell:download(acquisition, entry)
-    if self:deferUntilConnected(function() self:download(acquisition, entry) end) then return end
+function Shell:download(acquisition, entry, convert_to_kepub)
+    if self:deferUntilConnected(function()
+        self:download(acquisition, entry, convert_to_kepub)
+    end) then return end
     local catalog = self.current_catalog
+    local will_convert = (convert_to_kepub == true) and
+        CatalogService.isConvertibleEpub(acquisition)
     local planned = CatalogService.planDownload(
-        self:downloadAcquisition(acquisition, entry), catalog.download_directory)
+        self:downloadAcquisition(acquisition, entry), catalog.download_directory,
+        { convert_to_kepub = will_convert })
+    local progress_path = self:makeProgressPath()
+    local download_title = "Downloading " .. CatalogService.formatName(acquisition)
     Trapper:wrap(function()
         require("pluginshare").pause_auto_suspend = true
-        self.busy = "Downloading " .. CatalogService.formatName(acquisition)
+        self.busy = download_title
+        self.busy_detail = will_convert and "Will convert to KEPUB after download" or "Please wait"
+        self.busy_progress = nil
+        self:startProgressPolling(progress_path, nil, download_title)
         self:invalidate("full")
         UIManager:forceRePaint()
         local completed, result = Trapper:dismissableRunInSubprocess(
             CatalogService.downloadTask(planned,
-                catalog.download_directory, catalog.username, catalog.password, catalog.url), self)
+                catalog.download_directory, catalog.username, catalog.password,
+                catalog.url, progress_path), self)
+        self:stopProgressPolling()
         self.busy, self.dismiss_callback = nil, nil
         require("pluginshare").pause_auto_suspend = false
         if not completed then
@@ -2145,6 +2332,7 @@ function Shell:download(acquisition, entry)
                 end
             else
                 os.remove(planned.partial_path)
+                if planned.convert_partial_path then os.remove(planned.convert_partial_path) end
                 self:setStatus("Download cancelled", false)
             end
             return
@@ -2154,8 +2342,10 @@ function Shell:download(acquisition, entry)
             return
         end
         local refresh_ok, refresh_error = self:markLibraryRefresh(result.path)
+        local filename = result.path:match("([^/]+)$") or result.path
         if refresh_ok then
-            self:setStatus("Downloaded: " .. result.path:match("([^/]+)$"), false)
+            self:setStatus((result.converted_kepub and "Converted to KEPUB: " or "Downloaded: ") ..
+                filename, false)
         else
             self:setStatus("Downloaded, but library refresh could not be queued: " .. refresh_error, true)
         end
@@ -2175,28 +2365,44 @@ function Shell:markLibraryRefresh(path)
     return true
 end
 
-function Shell:runDownloadQueue(queue, catalog)
+function Shell:runDownloadQueue(queue, catalog, convert_to_kepub)
     local completed_count, failed_count, refresh_failed, cancelled = 0, 0, 0, false
     local completed_keys, completed_files = {}, {}
     require("pluginshare").pause_auto_suspend = true
     for index, queued in ipairs(queue) do
+        local item_convert = (convert_to_kepub == true) and
+            CatalogService.isConvertibleEpub(queued.value.acquisition)
+        local planned = CatalogService.planDownload(queued.value.acquisition,
+            catalog.download_directory, { convert_to_kepub = item_convert })
+        local progress_path = self:makeProgressPath()
+        local batch_prefix = string.format("%d/%d • ", index, #queue)
+        local download_title = "Downloading " .. CatalogService.formatName(queued.value.acquisition)
         self.busy = string.format("Downloading %d of %d", index, #queue)
+        self.busy_detail = item_convert and "Will convert to KEPUB after download" or "Please wait"
+        self.busy_progress = nil
+        self:startProgressPolling(progress_path, batch_prefix, download_title)
         self:invalidate("full")
         UIManager:forceRePaint()
-        local planned = CatalogService.planDownload(queued.value.acquisition,
-            catalog.download_directory)
         local completed, result = Trapper:dismissableRunInSubprocess(
             CatalogService.downloadTask(planned,
-                catalog.download_directory, catalog.username, catalog.password, catalog.url), self)
+                catalog.download_directory, catalog.username, catalog.password,
+                catalog.url, progress_path), self)
+        self:stopProgressPolling()
         self.dismiss_callback = nil
         if not completed then
             local size = require("libs/libkoreader-lfs").attributes(
                 planned.destination_path, "size")
             if size then
                 completed = true
-                result = { ok = true, path = planned.destination_path, size = size }
+                result = {
+                    ok = true,
+                    path = planned.destination_path,
+                    size = size,
+                    converted_kepub = item_convert,
+                }
             else
                 os.remove(planned.partial_path)
+                if planned.convert_partial_path then os.remove(planned.convert_partial_path) end
                 cancelled = true
                 break
             end
@@ -2209,6 +2415,7 @@ function Shell:runDownloadQueue(queue, catalog)
                 path = result.path,
                 name = result.path:match("([^/]+)$") or result.path,
                 size = size,
+                converted_kepub = result.converted_kepub and true or false,
             })
             completed_count = completed_count + 1
             if not self:markLibraryRefresh(result.path) then refresh_failed = refresh_failed + 1 end
@@ -2216,6 +2423,7 @@ function Shell:runDownloadQueue(queue, catalog)
             failed_count = failed_count + 1
         end
     end
+    self:stopProgressPolling()
     self.busy, self.dismiss_callback = nil, nil
     require("pluginshare").pause_auto_suspend = false
     return completed_count, failed_count, cancelled,
@@ -2257,9 +2465,11 @@ function Shell:finishSelectedDownloads(completed_count, failed_count, cancelled,
     self:invalidate("full")
 end
 
-function Shell:downloadSelected(destination)
+function Shell:downloadSelected(destination, convert_to_kepub)
     if self:selectedCount() == 0 then return end
-    if self:deferUntilConnected(function() self:downloadSelected(destination) end) then return end
+    if self:deferUntilConnected(function()
+        self:downloadSelected(destination, convert_to_kepub)
+    end) then return end
     local queue = {}
     for _, key in ipairs(self.selection_order) do
         if self.selected_entries[key] then
@@ -2270,7 +2480,8 @@ function Shell:downloadSelected(destination)
     if destination then catalog.download_directory = destination end
     Trapper:wrap(function()
         local completed_count, failed_count, cancelled,
-            completed_keys, completed_files, refresh_failed = self:runDownloadQueue(queue, catalog)
+            completed_keys, completed_files, refresh_failed =
+            self:runDownloadQueue(queue, catalog, convert_to_kepub)
         self:finishSelectedDownloads(completed_count, failed_count, cancelled,
             completed_keys, completed_files, catalog.download_directory, refresh_failed)
     end)
@@ -2531,7 +2742,14 @@ function Shell:activate(action)
         self.batch_download_location = nil
         self.batch_download_editing_location = nil
         self.screen = "feed"
-        self:downloadSelected(destination)
+        self:downloadSelected(destination, self.batch_convert_kepub)
+    elseif action == "batch-toggle-kepub" then
+        self.batch_convert_kepub = not self.batch_convert_kepub
+        self:invalidate("ui")
+    elseif action == "toggle-kepub-default" then
+        self.convert_epub_to_kepub = not self.convert_epub_to_kepub
+        self:saveState()
+        self:invalidate("full")
     elseif action == "download-summary-previous" then
         self.download_summary_offset = math.max(0, (self.download_summary_offset or 0) - 6)
         self:invalidate("full")
@@ -2547,10 +2765,12 @@ function Shell:activate(action)
         self:saveState()
         UIManager:quit(0)
     elseif action == "preferences-previous" then
-        self.scroll_offsets.preferences = math.max(0, self.scroll_offsets.preferences - 7)
+        self.scroll_offsets.preferences = math.max(0,
+            self.scroll_offsets.preferences - PREFERENCES_LANGUAGE_ROWS)
         self:invalidate("full")
     elseif action == "preferences-next" then
-        self.scroll_offsets.preferences = self.scroll_offsets.preferences + 7
+        self.scroll_offsets.preferences =
+            self.scroll_offsets.preferences + PREFERENCES_LANGUAGE_ROWS
         self:invalidate("full")
     elseif action == "search-go" then
         local query = trimInput(self.input_fields[1]:getText())
@@ -2638,7 +2858,9 @@ function Shell:activate(action)
         elseif prefix == "selection-entry" then
             self:toggleEntrySelection(self.current_feed.entries[index])
         elseif prefix == "download" then
-            self:download(self.current_entry.acquisitions[index], self.current_entry)
+            self:download(self.current_entry.acquisitions[index], self.current_entry, false)
+        elseif prefix == "download-kepub" then
+            self:download(self.current_entry.acquisitions[index], self.current_entry, true)
         elseif prefix == "bookmark-open" then
             local bookmark = self.bookmarks[index]
             local catalog = self:catalogById(bookmark.catalog_id)
@@ -2690,8 +2912,8 @@ function Shell:onSwipe(_, ges)
         offset, step = self.scroll_offsets.bookmarks, 7
         maximum = math.max(0, #self.bookmarks - 7)
     elseif self.screen == "preferences" then
-        offset, step = self.scroll_offsets.preferences, 7
-        maximum = math.max(0, #self:languageOptions() + 1 - 7)
+        offset, step = self.scroll_offsets.preferences, PREFERENCES_LANGUAGE_ROWS
+        maximum = math.max(0, #self:languageOptions() + 1 - PREFERENCES_LANGUAGE_ROWS)
     elseif self.screen == "feed" then
         offset, step = self.scroll_offsets.feed, 7
         maximum = math.max(0,
@@ -2719,6 +2941,7 @@ function Shell:onClose()
 end
 
 function Shell:onCloseWidget()
+    self:stopProgressPolling()
     if self.dismiss_callback then
         self.dismiss_callback()
         self.dismiss_callback = nil
@@ -2862,6 +3085,13 @@ function Shell:showDemo(screen_name)
         elseif screen_name == "busy" then
             self.screen = "catalogs"
             self.busy = "Opening catalog"
+            self.busy_detail = nil
+            self.busy_progress = nil
+        elseif screen_name == "kepub-busy" then
+            self.screen = "catalogs"
+            self.busy = "Converting to KEPUB"
+            self.busy_detail = "Chapter 8 of 18 (44%)"
+            self.busy_progress = 0.44
         elseif screen_name == "download-complete" or
                 screen_name == "download-complete-page2" then
             self.screen = "download-complete"
@@ -3459,6 +3689,149 @@ function Shell:runSelfTest(report_path)
     self.pending_delete_index, self.pending_delete = #self.catalogs, saved
     self:activate("confirm-delete")
     assert(#self.catalogs == original_catalog_count, "catalog was not deleted")
+
+    -- KEPUB default toggle persistence
+    local original_convert_default = self.convert_epub_to_kepub
+    self.convert_epub_to_kepub = false
+    self:activate("toggle-kepub-default")
+    assert(self.convert_epub_to_kepub == true and
+        self.settings:readSetting("convert_epub_to_kepub") == true,
+        "toggle-kepub-default did not persist enabled state")
+    self:activate("toggle-kepub-default")
+    assert(self.convert_epub_to_kepub == false and
+        self.settings:readSetting("convert_epub_to_kepub") == false,
+        "toggle-kepub-default did not persist disabled state")
+
+    -- Detail view download button targets for EPUB, PDF, and native KEPUB
+    local function detailActionsFor(entry, default_kepub)
+        local saved_default = self.convert_epub_to_kepub
+        local saved_entry = self.current_entry
+        local saved_screen = self.screen
+        self.convert_epub_to_kepub = default_kepub
+        self.current_entry = entry
+        self.screen = "detail"
+        self:resetScroll("detail")
+        local dummy_bb = require("ffi/blitbuffer").new(self.dimen.w, self.dimen.h)
+        self:paintTo(dummy_bb, 0, 0)
+        dummy_bb:free()
+        local actions = {}
+        for _, target in ipairs(self.targets or {}) do
+            if target.action:match("^download") then
+                table.insert(actions, target.action)
+            end
+        end
+        self.convert_epub_to_kepub = saved_default
+        self.current_entry = saved_entry
+        self.screen = saved_screen
+        return actions
+    end
+    local epub_entry = {
+        title = "EPUB test", author = "Author", summary = "Summary",
+        acquisitions = {
+            { href = "https://example.invalid/book.epub", type = "application/epub+zip" },
+            { href = "https://example.invalid/book.pdf", type = "application/pdf" },
+        },
+    }
+    local actions_default_epub = detailActionsFor(epub_entry, false)
+    assert(actions_default_epub[1] == "download:1" and
+        actions_default_epub[2] == "download-kepub:1" and
+        actions_default_epub[3] == "download:2" and
+        #actions_default_epub == 3,
+        "detail screen did not offer Download EPUB then Download as KEPUB")
+    local actions_default_kepub = detailActionsFor(epub_entry, true)
+    assert(actions_default_kepub[1] == "download-kepub:1" and
+        actions_default_kepub[2] == "download:1" and
+        actions_default_kepub[3] == "download:2" and
+        #actions_default_kepub == 3,
+        "detail screen did not prioritize Download as KEPUB when default is enabled")
+    local native_kepub_entry = {
+        title = "Native KEPUB", author = "Author", summary = "Summary",
+        acquisitions = {
+            { href = "https://example.invalid/book.epub", type = "application/epub+zip" },
+            { href = "https://example.invalid/book.kepub.epub", type = "application/x-kobo-epub+zip" },
+        },
+    }
+    local actions_native = detailActionsFor(native_kepub_entry, true)
+    for _, act in ipairs(actions_native) do
+        assert(not act:match("^download%-kepub:"),
+            "detail screen offered KEPUB conversion when native KEPUB was already present")
+    end
+    local pdf_only_entry = {
+        title = "PDF only", author = "Author", summary = "Summary",
+        acquisitions = {
+            { href = "https://example.invalid/book.pdf", type = "application/pdf" },
+        },
+    }
+    local actions_pdf = detailActionsFor(pdf_only_entry, true)
+    assert(#actions_pdf == 1 and actions_pdf[1] == "download:1",
+        "PDF-only entry should not offer KEPUB conversion")
+
+    -- Batch toggle and queue conversion flag propagation (EPUBs only)
+    self:clearSelection()
+    self.selection_mode = true
+    local mixed_epub = {
+        title = "Mixed EPUB", publication = true,
+        acquisitions = { { href = "https://example.invalid/a.epub", type = "application/epub+zip" } },
+    }
+    local mixed_pdf = {
+        title = "Mixed PDF", publication = true,
+        acquisitions = { { href = "https://example.invalid/b.pdf", type = "application/pdf" } },
+    }
+    self:toggleEntrySelection(mixed_epub)
+    self:toggleEntrySelection(mixed_pdf)
+    assert(self:batchHasEpub(), "batchHasEpub did not detect EPUB in mixed selection")
+    self.batch_convert_kepub = false
+    self:activate("batch-toggle-kepub")
+    assert(self.batch_convert_kepub == true, "batch-toggle-kepub did not toggle on")
+    local recorded_converts = {}
+    local orig_dl_task = CatalogService.downloadTask
+    local orig_refresh_fn = self.markLibraryRefresh
+    CatalogService.downloadTask = function(acq)
+        table.insert(recorded_converts, { href = acq.href, convert = acq.convert_to_kepub })
+        return function()
+            return {
+                ok = true,
+                path = "/tmp/" .. (acq.href:match("([^/]+)$") or "book"),
+                converted_kepub = acq.convert_to_kepub,
+            }
+        end
+    end
+    self.markLibraryRefresh = function() return true end
+    local mixed_queue = {}
+    for _, key in ipairs(self.selection_order) do
+        table.insert(mixed_queue, { key = key, value = self.selected_entries[key] })
+    end
+    local mc, mf = self:runDownloadQueue(mixed_queue, {
+        id = "mixed-test", username = "", password = "", download_directory = "/tmp",
+    }, true)
+    CatalogService.downloadTask = orig_dl_task
+    self.markLibraryRefresh = orig_refresh_fn
+    assert(mc == 2 and mf == 0 and
+        recorded_converts[1].convert == true and
+        recorded_converts[2].convert == false,
+        "batch queue did not apply KEPUB conversion exclusively to EPUB acquisitions")
+    self:clearSelection()
+
+    -- Progress polling update helper
+    self.busy, self.busy_detail, self.busy_progress = nil, nil, nil
+    assert(self:applyProgressUpdate({ phase = "downloading", percent = 35, detail = "350 KB of 1.0 MB" },
+        "1/2 • ", "Downloading EPUB"), "applyProgressUpdate did not report change for downloading")
+    assert(self.busy == "1/2 • Downloading EPUB" and
+        self.busy_detail == "350 KB of 1.0 MB" and
+        math.abs(self.busy_progress - 0.35) < 0.001,
+        "applyProgressUpdate downloading state mismatch")
+    assert(not self:applyProgressUpdate({ phase = "downloading", percent = 35, detail = "350 KB of 1.0 MB" },
+        "1/2 • ", "Downloading EPUB"), "applyProgressUpdate repainted on unchanged state")
+    assert(self:applyProgressUpdate({ phase = "converting", percent = 62, detail = "Chapter 5 of 8 (62%)" },
+        "1/2 • ", "Downloading EPUB"), "applyProgressUpdate did not report change for converting")
+    assert(self.busy == "1/2 • Converting to KEPUB" and
+        self.busy_detail == "Chapter 5 of 8 (62%)" and
+        math.abs(self.busy_progress - 0.62) < 0.001,
+        "applyProgressUpdate converting state mismatch")
+    self.busy, self.busy_detail, self.busy_progress = nil, nil, nil
+    self.convert_epub_to_kepub = original_convert_default
+    self:saveState()
+
     local report = assert(io.open(report_path, "w"))
     report:write("reader-shell-self-test: ok\n")
     report:close()
