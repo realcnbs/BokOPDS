@@ -14,13 +14,16 @@ runtime="${temp}/runtime"
 mkdir -p "${runtime}/data" "${runtime}/frontend/apps/bokopds"
 printf '%s\n' '#!/bin/sh' > "${runtime}/luajit"
 printf '%s\n' 'test entry' > "${runtime}/reader.lua"
+printf '%s\n' 'test base' > "${runtime}/APP_BASE"
+cp "${project_dir}/reader-shell/overlay/app-update.pub" "${runtime}/app-update.pub"
+cp "${project_dir}/reader-shell/overlay/frontend/bokopds_update.lua" "${runtime}/frontend/"
 cp "${runtime}/reader.lua" "${runtime}/bokopds.lua"
 printf '%s\n' '#!/bin/sh' > "${runtime}/koreader.sh"
 printf '%s\n' '#!/bin/sh' > "${runtime}/tar"
 printf '%s\n' 'test USBMS data' > "${runtime}/data/KoboUSBMS.tar.gz"
 printf '%s\n' 'test CA' > "${runtime}/data/ca-bundle.crt"
 printf '%s\n' 'test copying' > "${runtime}/COPYING"
-for source in main shell catalog_service kepub_converter book_validation secure_http subprocess_guard opdsparser; do
+for source in main shell catalog_service kepub_converter book_validation secure_http subprocess_guard opdsparser download_space; do
     printf '%s\n' 'return {}' > "${runtime}/frontend/apps/bokopds/${source}.lua"
 done
 chmod +x "${runtime}/luajit" "${runtime}/koreader.sh" "${runtime}/tar"

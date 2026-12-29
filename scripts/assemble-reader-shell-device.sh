@@ -31,6 +31,12 @@ mkdir -p "${work_dir}/unpacked" "${work_dir}/runtime"
 unzip -q "${archive}" -d "${work_dir}/unpacked"
 cp -a "${work_dir}/unpacked/koreader/." "${work_dir}/runtime/"
 
+# KOReader otherwise installs a separate, unsigned runtime archive on launch and restart.
+sed -i '/^# update to new version from OTA directory$/,/^fi$/d
+        /# Do an update check now/d
+        /^[[:space:]]*ko_update_check$/d' "${work_dir}/runtime/koreader.sh"
+sh -n "${work_dir}/runtime/koreader.sh"
+
 # Preserve the mature OPDS parser before dropping unrelated applications and
 # plug-ins, then place BokOPDS on top of the native device/runtime layer.
 mkdir -p "${work_dir}/runtime/frontend/apps/bokopds"
@@ -64,6 +70,8 @@ mkdir -p "${work_dir}/runtime/frontend/apps/filemanager"
 mv "${work_dir}/service-support/apps/filemanager/filemanagerutil.lua" \
     "${work_dir}/runtime/frontend/apps/filemanager/filemanagerutil.lua"
 cp -a "${project_dir}/reader-shell/overlay/." "${work_dir}/runtime/"
+python3 "${project_dir}/scripts/build-app-update.py" --base-id > "${work_dir}/runtime/APP_BASE"
+cp "${project_dir}/VERSION" "${work_dir}/runtime/VERSION"
 rm -rf -- "${work_dir}/runtime/common/lj-wpaclient"
 rm -f -- "${work_dir}/runtime/ffi/__gc.lua"
 cp "${work_dir}/runtime/bokopds.lua" "${work_dir}/runtime/reader.lua"

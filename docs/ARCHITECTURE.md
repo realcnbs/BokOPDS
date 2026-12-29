@@ -89,6 +89,30 @@ Downloads are first written to a `.part` file. BokOPDS checks that the file
 closed successfully and is nonempty before renaming it into place. Cancelled
 and abandoned partial downloads are cleaned up.
 
+## App-only updates
+
+Device assembly removes KOReader's archive updater from the launcher.
+The launcher loads `frontend/bokopds_update.lua` from the manual installation.
+Update checks read public release metadata from GitHub. Only an explicit
+installation request downloads a bundle, from a versioned URL in the
+official repository. Requests use HTTPS with a separate host allowlist on
+every redirect and no catalog credentials.
+
+The first 64 bytes of the bundle are an Ed25519 signature over the remaining
+JSON bytes. The launcher uses the pinned runtime's LibreSSL verifier before
+parsing the signed content, both when staging and on every launch. It checks
+the version, runtime fingerprint and active Kobo compatibility target. The
+bundle contains exactly six application modules. The loader compiles them
+as Lua source in memory and registers them through `package.preload`.
+It never extracts files into the runtime or writes to the system update folder.
+Signed modules run with the app's privileges, so the signing key is sensitive.
+
+In `state/app-updates/`, a verified download moves from `download.part` to
+`pending`. The next launch renames it to `trial` before loading it. Only a
+running UI can promote that trial to `current`. If startup is interrupted,
+the next launch discards the failed trial. The manually installed app remains
+the fallback when no compatible verified bundle is available.
+
 ## Release package
 
 `scripts/assemble-reader-shell-device.sh` combines the pinned runtime with the

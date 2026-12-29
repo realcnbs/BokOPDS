@@ -102,6 +102,33 @@ Verify the result with:
 
 Runtime downloads and checksums are pinned in `reader-shell/runtime.lock`.
 
+## Publish a signed app update
+
+The first release containing the updater requires a manual installation.
+For later app-only releases, attach a signed bundle to the corresponding
+stable GitHub release. Use a clean checkout of the exact released tag on
+the signing workstation with Python 3 and OpenSSL 3 or later.
+
+```sh
+set -eu
+tag="v$(cat VERSION)"
+test -z "$(git status --porcelain)"
+test "$(git rev-parse HEAD)" = "$(git rev-parse "$tag^{commit}")"
+bundle=$(./scripts/build-app-update.py --key "$HOME/.config/bokopds/app-release.pem")
+gh release upload "$tag" "$bundle" --repo realcnbs/BokOPDS
+```
+
+Keep the Ed25519 private key outside the repository and CI. Back it up
+securely. The signing tool checks that it matches the 32-byte public key
+in `reader-shell/overlay/app-update.pub`. Replacing the public key requires
+a manual update. Do not rename the bundle. Readers match its filename to
+the installed runtime. If no compatible asset exists, readers direct the
+user to USB installation.
+
+The emulator suite uses a temporary key, without access to the release key.
+To run just these checks after assembling the emulator, run
+`(cd build/reader-shell-emulator && python3 ../../tests/app_update_test.py)`.
+
 ## Test a local package on a reader
 
 Read [Device testing](docs/DEVICE_TESTING.md) before testing new code on real

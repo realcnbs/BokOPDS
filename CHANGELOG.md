@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Added optional update checks and signed app-only updates under Settings.
+  Runtime and system updates still require USB.
+
 ## 0.5.11 - 2026-11-26
 
 - Enabled the BokOPDS home menu on Kobo Elipsa 2E firmware `4.38.23852`.

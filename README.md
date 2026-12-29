@@ -40,6 +40,29 @@ On a supported device, **BokOPDS** will appear in the standard home navigation.
 The complete guide also explains checksum verification and uninstalling:
 [Installation guide](docs/DEVICE_INSTALLATION.md).
 
+## Update BokOPDS
+
+> **Preview** · In-app updates and KEPUB conversion are not included in v0.5.11.
+
+Open **Settings → App updates → Check for updates**. If a compatible
+release is available, choose **Download and install** and confirm. Only
+BokOPDS restarts. Books, catalogs and preferences stay in place.
+
+**Check automatically** is off by default. When enabled, it checks GitHub
+once a day on launch if Wi-Fi is already connected. Installation always
+requires confirmation.
+
+If you don't see **App updates**, install a release that includes the
+updater over USB first. Changes to the Kobo integration or reader runtime
+still require a [manual update](docs/DEVICE_INSTALLATION.md).
+
+<p align="center">
+  <img src="docs/assets/screenshots/preferences.png" width="40%"
+       alt="Preferences with the App updates button at the bottom">
+  <img src="docs/assets/screenshots/app-updates.png" width="40%"
+       alt="App updates with a manual check button and optional daily checks">
+</p>
+
 ## What you can do
 
 - Add OPDS 1 and OPDS 2 catalogs.
@@ -47,10 +70,27 @@ The complete guide also explains checksum verification and uninstalling:
 - Bookmark a catalog page and return to it later.
 - Choose preferred book languages.
 - Download one book or select several across pages.
-- Convert EPUB downloads to KEPUB (`.kepub.epub`) directly on the reader with
-  live progress updates.
+- [Convert EPUB downloads to KEPUB](#convert-epub-to-kepub) (`.kepub.epub`) directly on the reader.
 - Add completed downloads to the built-in library.
 - Use English and Russian keyboard layouts.
+
+### Convert EPUB to KEPUB
+
+Choose **Download as KEPUB** on a book's details page, or select **Convert
+EPUBs to KEPUB** when downloading several books. To make conversion the
+default, turn on **Convert EPUB to KEPUB** in Settings. You can follow the
+progress chapter by chapter or cancel before it finishes.
+
+<p align="center">
+  <img src="docs/assets/screenshots/detail.png" width="32%"
+       alt="Pride and Prejudice with Download EPUB and Download as KEPUB options">
+  <img src="docs/assets/screenshots/download-books.png" width="32%"
+       alt="Two selected books with KEPUB conversion enabled">
+  <img src="docs/assets/screenshots/kepub-progress.png" width="32%"
+       alt="KEPUB conversion at chapter 8 of 18 with a cancel button">
+</p>
+
+### Download limits and safety
 
 BokOPDS accepts EPUB, KEPUB, PDF, MOBI, FB2, HTML and TXT. A ZIP download
 must contain a single FB2, HTML or TXT document. The app checks files before
@@ -65,8 +105,10 @@ chapters to 2 MiB. **Download EPUB** saves the original after validation.
 Standalone FB2 and HTML documents and documents inside ZIP files are
 limited to 8 MiB.
 
-BokOPDS reserves 64 MiB of free space for the reader when downloading books.
+BokOPDS reserves 64 MiB of free space for the reader when saving books or app updates.
 During conversion, the original EPUB and the new KEPUB must both fit.
+
+### Catalog connections
 
 Configure Wi-Fi in the standard Kobo interface before opening BokOPDS.
 Local HTTPS catalogs work without public internet access if the reader can

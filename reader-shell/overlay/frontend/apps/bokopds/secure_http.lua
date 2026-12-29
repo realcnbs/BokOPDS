@@ -238,6 +238,13 @@ function SecureHttp.request(options)
         for redirect = options.redirects or 0, MAX_REDIRECTS do
             local valid, validation_error = SecureHttp.validateUrl(current)
             if not valid then error(validation_error) end
+            if options.allowed_hosts then
+                local target = parsedUrl(current)
+                if target.scheme ~= "https" or effectivePort(target) ~= DEFAULT_HTTPS_PORT
+                        or not options.allowed_hosts[target.host] then
+                    error("unexpected update host")
+                end
+            end
             if options.approved_origin and not SecureHttp.sameOrigin(current, options.auth_origin)
                     and not SecureHttp.sameOrigin(current, options.approved_origin) then
                 local parsed = parsedUrl(current)

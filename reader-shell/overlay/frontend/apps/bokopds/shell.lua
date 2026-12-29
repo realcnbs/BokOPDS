@@ -16,6 +16,7 @@ local TextBoxWidget = require("ui/widget/textboxwidget")
 local TextWidget = require("ui/widget/textwidget")
 local Trapper = require("ui/trapper")
 local UIManager = require("ui/uimanager")
+local Update = require("bokopds_update")
 local time = require("ui/time")
 local util = require("util")
 
@@ -1318,10 +1319,103 @@ function Shell:drawPreferences(bb)
     bb:paintRect(0, self:sy(bar_y), self.dimen.w, self:ss(1), LINE)
     self:drawButton(bb, { x = 18, y = bar_y + 14, w = 72, h = 60 },
         "", "home", false, "home")
-    self:drawButton(bb, { x = 100, y = bar_y + 14, w = 548, h = 60 },
+    self:drawButton(bb, { x = 100, y = bar_y + 14, w = 222, h = 60 },
         "Back", "back", false, "chevron.left")
+    self:drawButton(bb, { x = 332, y = bar_y + 14, w = 316, h = 60 },
+        "App updates", "app-updates", false, "bok-refresh")
     self:drawButton(bb, { x = 658, y = bar_y + 14, w = 82, h = 60 },
         "", "clear-cache", false, "bok-database")
+end
+
+function Shell:drawAppUpdates(bb)
+    self:drawHeader(bb, "App updates", true)
+    self:drawText(bb, "INSTALLED VERSION", 24, 130, 710, 24, 16, false, MUTED, false)
+    self:drawText(bb, "BokOPDS " .. Update.version, 24, 164, 710, 50, 32, true, INK, false)
+    local result = self.update_result or {}
+    local message = self.checking_updates and "Checking GitHub…" or result.error or result.message
+        or "Check GitHub for a newer version of BokOPDS."
+    self:drawParagraph(bb, message, 24, 238, 710, 21, INK, 84)
+    self:drawButton(bb, { x = 24, y = 340, w = 710, h = 64 },
+        "Check for updates", "check-updates", not result.version, nil, not self.checking_updates)
+    if result.version then
+        self:drawButton(bb, { x = 24, y = 416, w = 710, h = 64 },
+            "Download and install " .. result.version, "install-update", true, "bok-download")
+    end
+    local auto = self.settings:isTrue("auto_check_updates")
+    local card = self:rect(24, 528, 710, 110)
+    self:drawPanel(bb, card, 11, auto and INK or LINE, PAPER, auto and 2 or 1)
+    self:drawPanel(bb, self:rect(42, 563, 36, 36), 5, INK, auto and INK or PAPER, 2)
+    if auto then self:drawIcon(bb, "check", self:rect(48, 569, 24, 24), true) end
+    self:drawText(bb, "Check automatically", 96, 541, 610, 36, 21, true, INK, false)
+    self:drawText(bb, "Once a day when you open the app with Wi-Fi connected.",
+        96, 582, 610, 30, 16, false, MUTED, false)
+    self:addTarget(card, "toggle-update-check")
+    self:drawParagraph(bb, "Updates require your approval and restart only BokOPDS. "
+        .. "Your books and settings stay in place. System updates still require USB.",
+        24, 682, 710, 19, MUTED, 164)
+    self:drawBottomBack(bb)
+end
+
+function Shell:checkAppUpdate(automatic)
+    if self.checking_updates or self.busy then return end
+    if automatic then
+        if not self.settings:isTrue("auto_check_updates") then return end
+        local last = self.settings:readSetting("last_update_check")
+        local elapsed = type(last) == "number" and os.time() - last
+        if elapsed and elapsed >= 0 and elapsed < 86400 then return end
+        if not self.network_manager:isConnected() then return end
+    elseif self:deferUntilConnected(function()
+        self.screen = "app-updates"
+        self:checkAppUpdate()
+    end) then return end
+    self.checking_updates = true
+    self.update_result = nil
+    if not automatic then
+        self.busy = "Checking for updates"
+        self:invalidate("full")
+    end
+    Trapper:wrap(function()
+        -- A background check must never own the active download's cancel button.
+        local completed, result = Trapper:dismissableRunInSubprocess(Update.check, automatic and {} or self)
+        self.checking_updates = nil
+        if not automatic then self.busy, self.dismiss_callback = nil, nil end
+        if completed then
+            self.update_result = result or { error = "Could not check for updates." }
+            self.settings:saveSetting("last_update_check", os.time())
+            self.settings:flush()
+            if automatic and result and (result.version or result.manual) and self.screen == "catalogs"
+                    and not self.busy and not self.status then
+                self:setStatus("Update available in Settings > App updates", false)
+            end
+        end
+        if self.screen == "app-updates" then self:invalidate("full") end
+    end)
+end
+
+function Shell:installAppUpdate()
+    local version = self.update_result and self.update_result.version
+    if not version or self.busy then return end
+    if self:deferUntilConnected(function()
+        self.screen = "app-updates"
+        self:installAppUpdate()
+    end) then return end
+    Trapper:wrap(function()
+        if not Trapper:confirm("Install BokOPDS " .. version .. " and restart the app?",
+                "Cancel", "Install") then return end
+        self.busy = "Downloading update"
+        self:invalidate("full")
+        local completed, response = Trapper:dismissableRunInSubprocess(function()
+            return Update.download(version)
+        end, self)
+        self.busy, self.dismiss_callback = nil, nil
+        self:invalidate("full")
+        if not completed then return end
+        if not response or not response.ok then return self:setStatus("Update download failed", true) end
+        local saved, err = Update.stage(response.body, version)
+        if not saved then return self:setStatus(err, true) end
+        self:saveState()
+        UIManager:quit(85) -- The pinned Kobo launcher restarts just the app.
+    end)
 end
 
 function Shell:drawOffline(bb)
@@ -1809,6 +1903,7 @@ function Shell:paintTo(bb, x, y)
     elseif self.screen == "delete" then self:drawDelete(bb)
     elseif self.screen == "bookmarks" then self:drawBookmarks(bb)
     elseif self.screen == "preferences" then self:drawPreferences(bb)
+    elseif self.screen == "app-updates" then self:drawAppUpdates(bb)
     elseif self.screen == "bookmark-rename" then self:drawBookmarkRename(bb)
     elseif self.screen == "feed" then self:drawFeed(bb)
     elseif self.screen == "detail" then self:drawDetail(bb)
@@ -2606,6 +2701,8 @@ function Shell:back()
     elseif self.screen == "detail" then
         self.screen = "feed"
         self:resetScroll("detail")
+    elseif self.screen == "app-updates" then
+        self.screen = "preferences"
     elseif self.screen == "bookmarks" or self.screen == "delete" or
             self.screen == "preferences" then
         self.screen = "catalogs"
@@ -2663,6 +2760,14 @@ function Shell:activate(action)
         self.screen = "bookmarks"; self:resetScroll("bookmarks"); self:invalidate("full")
     elseif action == "preferences" then
         self.screen = "preferences"; self:resetScroll("preferences"); self:invalidate("full")
+    elseif action == "app-updates" then
+        self.screen = "app-updates"; self:invalidate("full")
+    elseif action == "check-updates" then self:checkAppUpdate()
+    elseif action == "install-update" then self:installAppUpdate()
+    elseif action == "toggle-update-check" then
+        self.settings:saveSetting("auto_check_updates", not self.settings:isTrue("auto_check_updates"))
+        self.settings:flush()
+        self:invalidate("ui")
     elseif action == "clear-cache" then
         self.feed_cache = {}
         for _, path in ipairs(self.cover_cache) do os.remove(path) end
@@ -3035,6 +3140,9 @@ function Shell:showDemo(screen_name)
         self.current_catalog = self.catalogs[1]
         self.current_feed = { title = "Example catalog", search_url = "https://example.invalid?q=%s" }
         self:showSearch()
+    elseif screen_name == "app-updates" then
+        self.screen = "app-updates"
+        self:invalidate("full")
     elseif screen_name == "preferences" then
         self:clearInputs()
         self.preferred_languages = { "en", "ru" }

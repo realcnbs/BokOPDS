@@ -31,12 +31,13 @@ tar -xzf "${package}" -C "${stage}"
 app="${stage}/mnt/onboard/.adds/bokopds"
 for relative in \
     reader.lua bokopds.lua koreader.sh luajit tar launch.sh menu-book.png menu-book-active.png \
-    VERSION SOURCE_REVISION COMPATIBILITY.md compatibility.json COPYING \
+    VERSION APP_BASE app-update.pub frontend/bokopds_update.lua \
+    SOURCE_REVISION COMPATIBILITY.md compatibility.json COPYING \
     data/ca-bundle.crt frontend/apps/bokopds/main.lua \
     frontend/apps/bokopds/shell.lua frontend/apps/bokopds/catalog_service.lua \
     frontend/apps/bokopds/kepub_converter.lua frontend/apps/bokopds/book_validation.lua \
     frontend/apps/bokopds/secure_http.lua frontend/apps/bokopds/subprocess_guard.lua \
-    frontend/apps/bokopds/opdsparser.lua \
+    frontend/apps/bokopds/opdsparser.lua frontend/apps/bokopds/download_space.lua \
     licenses/BokOPDS.txt licenses/THIRD_PARTY.md licenses/sbom.cdx.json \
     licenses/Lucide.txt \
     licenses/Lucide-NOTICE.md licenses/NickelHook.txt \
@@ -62,14 +63,35 @@ hook="${stage}/usr/local/Kobo/imageformats/libbokopds.so"
 [ ! -d "${app}/resources/ime" ] || { echo "obsolete IME payload is present" >&2; exit 1; }
 [ ! -e "${app}/ffi/__gc.lua" ] || { echo "unlicensed finalizer helper is present" >&2; exit 1; }
 [ ! -d "${app}/common/lj-wpaclient" ] || { echo "unlicensed Wi-Fi client is present" >&2; exit 1; }
+if grep -Eq 'ko_update_check|koreader\.updated\.tar' "${app}/koreader.sh"; then
+    echo "KOReader runtime updater is still enabled" >&2
+    exit 1
+fi
 
 if [ "${BOKOPDS_ALLOW_TEST_ARTIFACTS:-0}" != "1" ]; then
+    cmp -s "${app}/app-update.pub" "${project_dir}/reader-shell/overlay/app-update.pub" &&
+        cmp -s "${app}/frontend/bokopds_update.lua" "${project_dir}/reader-shell/overlay/frontend/bokopds_update.lua" &&
+        [ "$(cat "${app}/APP_BASE")" = "$(python3 "${project_dir}/scripts/build-app-update.py" --base-id)" ] || {
+        echo "app update verifier, key or runtime identifier mismatch" >&2; exit 1; }
+    grep -qx 'KO_RC_RESTART=85' "${app}/koreader.sh" &&
+        readelf -Ws "${app}/libs/libcrypto.so.57" | grep -qw ED25519_verify || {
+        echo "runtime lacks app restart or signature verification support" >&2; exit 1; }
     grep -F 'RenderImage:renderImageFile(path, false' \
         "${app}/frontend/apps/bokopds/shell.lua" >/dev/null || {
             echo "cover renderer no longer forces static-frame decoding" >&2; exit 1; }
     [ "$(sha256sum "${app}/tar" | awk '{print $1}')" = "${RUNTIME_TAR_BINARY_SHA256}" ] || {
         echo "packaged GNU tar does not match the pinned runtime binary" >&2; exit 1; }
     file "${hook}" | grep -qi 'ELF.*ARM' || { echo "packaged hook is not ARM" >&2; exit 1; }
+    python3 - "${hook}" "${app}/compatibility.json" <<'PY'
+import json, sys
+from pathlib import Path
+
+hook = Path(sys.argv[1]).read_bytes()
+for device in json.loads(Path(sys.argv[2]).read_text())["devices"]:
+    for target in device["targets"]:
+        if target["enabled"] and target["id"].encode() + b"\0" not in hook:
+            sys.exit("Native hook is missing firmware target " + target["id"])
+PY
     find "${app}" -type f | while IFS= read -r object; do
         if file "${object}" | grep -q 'ELF'; then
             file "${object}" | grep -qi 'ELF 32-bit.*ARM' || {

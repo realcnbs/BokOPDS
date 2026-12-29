@@ -31,6 +31,8 @@ mkdir -p "${work_dir}/unpacked" "${work_dir}/runtime"
 tar -xJf "${archive}" -C "${work_dir}/unpacked"
 cp -a "${work_dir}/unpacked/lib/koreader/." "${work_dir}/runtime/"
 cp -a "${project_dir}/reader-shell/overlay/." "${work_dir}/runtime/"
+python3 "${project_dir}/scripts/build-app-update.py" --base-id > "${work_dir}/runtime/APP_BASE"
+cp "${project_dir}/VERSION" "${work_dir}/runtime/VERSION"
 rm -rf -- "${work_dir}/runtime/common/lj-wpaclient"
 rm -f -- "${work_dir}/runtime/ffi/__gc.lua"
 

@@ -50,6 +50,17 @@ Compare the macOS or Windows result with the value in `SHA256SUMS`.
 The reader should install the update and restart. On a supported device,
 **BokOPDS** will then appear in the standard home navigation.
 
+## Later app updates
+
+Once you have installed a version with **Settings → App updates**, check
+there for new releases. Confirming **Install** downloads a signed app
+package and restarts BokOPDS. Leave it open for a few seconds. If startup
+fails, the next launch restores the last working version. A network error,
+invalid signature or incompatible package leaves the installed app in place.
+
+Use the USB steps above if the release requires a different reader runtime
+or system integration. The in-app updater never installs `KoboRoot.tgz`.
+
 ## If BokOPDS does not appear
 
 - Confirm that the model and firmware match an entry marked **Device tested**

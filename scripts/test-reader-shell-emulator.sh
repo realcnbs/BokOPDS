@@ -102,6 +102,7 @@ mkdir -p "${test_root}/service-profile" "${test_root}/downloads"
     BOKOPDS_TEST_DOWNLOAD_DIR="${test_root}/downloads" \
         ./luajit "${project_dir}/tests/reader_shell_service_test.lua"
     python3 "${project_dir}/tests/kepub_conversion_test.py"
+    python3 "${project_dir}/tests/app_update_test.py"
 )
 
 mkdir -p "${test_root}/ui-profile"
@@ -151,7 +152,7 @@ if [ -e "${test_root}/orphan-marker" ]; then
 fi
 
 mkdir -p "${project_dir}/build/reader-shell-screenshots"
-for screen in home offline form search feed feed-scroll selection batch-download batch-folder bulk-busy kepub-busy download-complete download-complete-page2 preferences detail detail-scroll bookmarks bookmark-rename bookmark-feed busy; do
+for screen in home offline form search feed feed-scroll selection batch-download batch-folder bulk-busy kepub-busy download-complete download-complete-page2 preferences app-updates detail detail-scroll bookmarks bookmark-rename bookmark-feed busy; do
     profile="${test_root}/visual-${screen}"
     mkdir -p "${profile}"
     cp "${project_dir}/reader-shell/emulator/settings.reader.lua" "${profile}/settings.reader.lua"

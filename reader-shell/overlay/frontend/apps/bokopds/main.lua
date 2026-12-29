@@ -73,6 +73,12 @@ function BokOPDS:show()
         shell:addService(AutoSuspend:new{ ui = shell })
     end
     UIManager:show(shell, "full")
+    if require("bokopds_update").recovered and not shell.compatibility_warning_id then
+        shell:setStatus("Update failed to start. Restored the previous app.", true)
+    end
+    if settings:isTrue("auto_check_updates") then
+        UIManager:scheduleIn(3, function() shell:checkAppUpdate(true) end)
+    end
 
     local capture_screenshot = os.getenv("BOKOPDS_CAPTURE_SCREENSHOT")
     if capture_screenshot then

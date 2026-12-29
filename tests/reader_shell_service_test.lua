@@ -110,6 +110,29 @@ assert(redirected.body == "none", "catalog credentials leaked across a redirect"
 local denied_remote_http = SecureHttp.validateUrl("http://example.com/catalog")
 assert(not denied_remote_http, "plain remote HTTP was accepted")
 
+do
+    local http = require("socket.http")
+    local original, requests = http.request, {}
+    local redirect
+    http.request = function(request)
+        table.insert(requests, request)
+        if #requests == 1 then return 1, 302, { location = redirect } end
+        request.sink('{"tag_name":"v0.0.0","assets":[]}')
+        return 1, 200, {}
+    end
+    local Update = require("bokopds_update")
+    for _, url in ipairs({"https://example.invalid/other", "https://github.com:444/other",
+            "http://127.0.0.1/other", "https://github.com@other.invalid/file"}) do
+        redirect, requests = url, {}
+        assert(Update.check().error and #requests == 1, "update followed " .. url)
+    end
+    redirect, requests = "https://release-assets.githubusercontent.com/file", {}
+    local result = Update.check()
+    http.request = original
+    assert(result.message and #requests == 2 and requests[2].url == redirect)
+    for _, request in ipairs(requests) do assert(not request.headers.Authorization) end
+end
+
 local unrelated_partial = assert(io.open(download_dir .. "/another-application.part", "w"))
 unrelated_partial:write("keep")
 unrelated_partial:close()
@@ -438,6 +461,45 @@ local shell = require("apps/bokopds/shell"):new{
     network_manager = { isConnected = function() return true end },
 }
 local catalog = { id = "redirect", url = base_url .. "/opds", download_directory = download_dir }
+do
+    local Update = require("bokopds_update")
+    local check, confirm, download = Update.check, Trapper.confirm, Update.download
+    local checks, downloads = 0, 0
+    Trapper.dismissableRunInSubprocess = function(_, task) return true, task() end
+    Trapper.confirm = function() return false end
+    Update.check = function() checks = checks + 1; return { version = "99.0.0" } end
+    Update.download = function() downloads = downloads + 1 end
+    shell:checkAppUpdate(true)
+    assert(checks == 0, "automatic checks must be opt-in")
+    shell:activate("preferences")
+    shell:activate("app-updates")
+    shell:activate("toggle-update-check")
+    shell:checkAppUpdate(true)
+    shell:checkAppUpdate(true)
+    assert(checks == 1 and shell.update_result.version == "99.0.0")
+    shell:activate("check-updates")
+    shell:activate("install-update")
+    assert(checks == 2 and downloads == 0, "cancelled update started downloading")
+    shell:back()
+    assert(shell.screen == "preferences")
+    shell:back()
+    local clock = os.time
+    os.time = function() return 200000 end
+    for _, age in ipairs({86399, 86400, 86401, -1}) do
+        shell.settings:saveSetting("last_update_check", os.time() - age)
+        local before = checks
+        shell:checkAppUpdate(true)
+        assert(checks == before + (age == 86399 and 0 or 1))
+    end
+    os.time = clock
+    shell:clearStatus()
+    Update.check = function() return { manual = true } end
+    shell.settings:saveSetting("last_update_check", "bad timestamp")
+    shell:checkAppUpdate(true)
+    assert(shell.status and shell.status:find("Update available") and not shell.update_result.version)
+    shell:clearStatus()
+    Update.check, Trapper.confirm, Update.download = check, confirm, download
+end
 Trapper.dismissableRunInSubprocess = function()
     return true, { ok = false, error = "could not resolve host" }
 end

@@ -1,4 +1,5 @@
 local OPDSParser = require("apps/bokopds/opdsparser")
+local downloadSpace = require("apps/bokopds/download_space")
 local SecureHttp = require("apps/bokopds/secure_http")
 local socket_url = require("socket.url")
 local util = require("util")
@@ -17,7 +18,6 @@ local CATALOG_RELS = {
 local MAX_COVER_PIXELS = 2 * 1000 * 1000
 local MAX_COVER_DIMENSION = 4096
 local COVER_PART_SUFFIX = ".bokopds-cover.part"
-local STORAGE_RESERVE = 64 * 1024 * 1024
 
 CatalogService.COVER_PART_SUFFIX = COVER_PART_SUFFIX
 
@@ -755,10 +755,6 @@ function CatalogService.planDownload(acquisition, directory, options)
     return planned
 end
 
-local function bookSpace(directory)
-    return (util.diskUsage(directory).available or 0) - STORAGE_RESERVE
-end
-
 function CatalogService.downloadTask(acquisition, directory, username, password,
         auth_origin, progress_path)
     return function()
@@ -776,7 +772,7 @@ function CatalogService.downloadTask(acquisition, directory, username, password,
         os.remove(partial_path)
         if convert_partial_path then os.remove(convert_partial_path) end
 
-        local budget = bookSpace(directory)
+        local budget = downloadSpace(directory)
         if budget <= 0 then return { ok = false, error = "Not enough free space for download" } end
         if epub or extension:sub(-4) == ".zip" then
             budget = math.min(budget, validation.MAX_BYTES)
@@ -823,7 +819,7 @@ function CatalogService.downloadTask(acquisition, directory, username, password,
                     if info.percent < 100 then
                         CatalogService.writeProgress(progress_path, info.phase, info.percent, info.detail)
                     end
-                end, bookSpace(directory))
+                end, downloadSpace(directory))
             os.remove(partial_path)
             if not result.ok then
                 os.remove(convert_partial_path)
