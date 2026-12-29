@@ -52,7 +52,7 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=unknown.example' \
 python3 "${project_dir}/tests/opds_test_server.py" \
     --directory "${project_dir}/tests/fixtures" --port "${server_port}" \
     --cover "${project_dir}/assets/menu-book.png" \
-    --redirect-url "http://127.0.0.1:${auth_port}/auth-check" &
+    --redirect-origin "http://127.0.0.1:${auth_port}" &
 server_pid=$!
 python3 "${project_dir}/tests/opds_test_server.py" \
     --directory "${project_dir}/tests/fixtures" --port "${auth_port}" \

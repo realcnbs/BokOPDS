@@ -162,7 +162,7 @@ local function boundedFileSink(file, maximum, on_progress)
     local total = 0
     local last_bytes = -1
     local last_time = 0
-    local timed_sink = socketutil.file_sink(file)
+    local started = os.time()
     local function notify(force)
         if not on_progress then return end
         local now = socket.gettime()
@@ -174,23 +174,26 @@ local function boundedFileSink(file, maximum, on_progress)
             end
         end
     end
-    return function(chunk, err)
-        if chunk then
-            total = total + #chunk
-            if maximum and total > maximum then
-                file:close()
-                return nil, "response is too large"
-            end
-            notify(false)
-        else
+    return function(chunk)
+        if not chunk then
             notify(true)
+            return 1
         end
-        return timed_sink(chunk, err)
+        if os.time() - started > socketutil.total_timeout then
+            return nil, socketutil.SINK_TIMEOUT_CODE
+        end
+        total = total + #chunk
+        if total > maximum then return nil, "response is too large" end
+        local written, err = file:write(chunk)
+        if not written then return nil, err end
+        notify(false)
+        return 1
     end
 end
 
 local function oneRequest(options, request_url)
     local parsed = parsedUrl(request_url)
+    local create = parsed.scheme == "https" and secureFactory(parsed.host) or nil
     local chunks, file, sink
     if options.output_path then
         file = io.open(options.output_path, "wb")
@@ -211,15 +214,19 @@ local function oneRequest(options, request_url)
         sink = sink,
         redirect = false,
     }
-    if parsed.scheme == "https" then request.create = secureFactory(parsed.host) end
+    request.create = create
     if options.username and options.username ~= "" and
             SecureHttp.sameOrigin(request_url, options.auth_origin or options.url) then
         request_headers["Authorization"] = "Basic " .. mime.b64(
             options.username .. ":" .. (options.password or ""))
     end
     local ok, result, code, headers, status = pcall(http.request, request)
-    if file then pcall(file.close, file) end
+    if file then
+        local closed, err = file:close()
+        if not closed then return nil, nil, nil, err or "could not save download" end
+    end
     if not ok then return nil, nil, nil, tostring(result) end
+    if not result then return nil, nil, nil, code end
     return code, headers or {}, chunks and table.concat(chunks) or nil, status
 end
 
@@ -228,9 +235,16 @@ function SecureHttp.request(options)
     socketutil:set_timeout(options.block_timeout or 15, options.total_timeout or 60)
     local response
     local ok, failure = pcall(function()
-        for redirect = 0, MAX_REDIRECTS do
+        for redirect = options.redirects or 0, MAX_REDIRECTS do
             local valid, validation_error = SecureHttp.validateUrl(current)
             if not valid then error(validation_error) end
+            if options.approved_origin and not SecureHttp.sameOrigin(current, options.auth_origin)
+                    and not SecureHttp.sameOrigin(current, options.approved_origin) then
+                local parsed = parsedUrl(current)
+                response = { ok = false, approval = { url = current, redirects = redirect,
+                    origin = parsed.scheme .. "://" .. parsed.authority } }
+                return
+            end
             local code, headers, body, status = oneRequest(options, current)
             if not code then error(status or "network request failed") end
             if code == 301 or code == 302 or code == 303 or code == 307 or code == 308 then
@@ -251,6 +265,7 @@ function SecureHttp.request(options)
         if options.output_path then os.remove(options.output_path) end
         return { ok = false, error = tostring(failure):gsub("^[^:]+:%d+: ", "") }
     end
+    if response.approval then return response end
     response.ok = response.code == 200
     if not response.ok then response.error = response.status or tostring(response.code) end
     return response

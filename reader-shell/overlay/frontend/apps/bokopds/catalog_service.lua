@@ -17,6 +17,7 @@ local CATALOG_RELS = {
 local MAX_COVER_PIXELS = 2 * 1000 * 1000
 local MAX_COVER_DIMENSION = 4096
 local COVER_PART_SUFFIX = ".bokopds-cover.part"
+local STORAGE_RESERVE = 64 * 1024 * 1024
 
 CatalogService.COVER_PART_SUFFIX = COVER_PART_SUFFIX
 
@@ -746,6 +747,10 @@ function CatalogService.planDownload(acquisition, directory, options)
     return planned
 end
 
+local function bookSpace(directory)
+    return (util.diskUsage(directory).available or 0) - STORAGE_RESERVE
+end
+
 function CatalogService.downloadTask(acquisition, directory, username, password,
         auth_origin, progress_path)
     return function()
@@ -759,6 +764,9 @@ function CatalogService.downloadTask(acquisition, directory, username, password,
         os.remove(partial_path)
         if convert_partial_path then os.remove(convert_partial_path) end
 
+        local budget = bookSpace(directory)
+        if budget <= 0 then return { ok = false, error = "Not enough free space for download" } end
+        if converter then budget = math.min(budget, converter.MAX_BYTES) end
         local expected_length = numberValue(acquisition.length)
         if expected_length and expected_length <= 0 then expected_length = nil end
         if progress_path then
@@ -775,7 +783,7 @@ function CatalogService.downloadTask(acquisition, directory, username, password,
             auth_origin = auth_origin or acquisition.href,
             block_timeout = 15,
             total_timeout = 300,
-            max_bytes = converter and converter.MAX_BYTES,
+            max_bytes = budget,
             on_progress = progress_path and function(bytes)
                 if expected_length then
                     local percent = math.min(99, math.floor(bytes * 100 / expected_length))
@@ -799,7 +807,7 @@ function CatalogService.downloadTask(acquisition, directory, username, password,
                     if info.percent < 100 then
                         CatalogService.writeProgress(progress_path, info.phase, info.percent, info.detail)
                     end
-                end)
+                end, bookSpace(directory))
             os.remove(partial_path)
             if not result.ok then
                 os.remove(convert_partial_path)
@@ -809,9 +817,9 @@ function CatalogService.downloadTask(acquisition, directory, username, password,
         end
 
         local size = lfs.attributes(partial_path, "size")
-        if not size then
+        if not size or size == 0 then
             os.remove(partial_path)
-            return { ok = false, error = "Could not read downloaded file size" }
+            return { ok = false, error = "Downloaded file is empty or missing" }
         end
         local renamed, rename_error = os.rename(partial_path, final_path)
         if not renamed then
@@ -826,23 +834,25 @@ function CatalogService.downloadTask(acquisition, directory, username, password,
     end
 end
 
-function CatalogService.coverTask(remote_url, destination, username, password, auth_origin)
+function CatalogService.coverTask(remote_url, destination, username, password, auth_origin, approval)
     return function()
         local partial = destination .. COVER_PART_SUFFIX
         os.remove(partial)
         local response = SecureHttp.request({
-            url = remote_url,
+            url = approval and approval.url or remote_url,
+            redirects = approval and approval.redirects,
+            approved_origin = approval and approval.origin or auth_origin,
             output_path = partial,
             username = username,
             password = password,
-            auth_origin = auth_origin or remote_url,
+            auth_origin = assert(auth_origin),
             block_timeout = 15,
             total_timeout = 90,
             max_bytes = 8 * 1024 * 1024,
         })
         if not response.ok then
             os.remove(partial)
-            return { ok = false, error = response.error }
+            return response
         end
         local valid, validation_error = validateCoverFile(partial)
         if not valid then

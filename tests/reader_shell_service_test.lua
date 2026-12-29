@@ -309,21 +309,39 @@ assert(descriptor_feed.search_descriptor_url == base_url .. "/search-description
 assert(not descriptor_feed.search_url, "descriptor URL was mistaken for a search template")
 
 local cover_path = download_dir .. "/cover.jpg"
-local cover = CatalogService.coverTask(feed.entries[2].image, cover_path, "", "")()
+do
+    local path = download_dir .. "/external.jpg"
+    local function load(url, approval)
+        return CatalogService.coverTask(url, path, "catalog-user", "catalog-password",
+            base_url, approval)()
+    end
+    local direct = load(auth_base_url .. "/covers/1.jpg?private=1")
+    assert(not direct.ok and direct.approval.origin == auth_base_url and
+        direct.approval.redirects == 0 and not lfs.attributes(path),
+        "external cover did not pause for approval or exposed the query")
+    local url = base_url .. "/redirect-cover"
+    local pending = load(url)
+    assert(not pending.ok and pending.approval.origin == auth_base_url and
+        pending.approval.redirects == 1 and not lfs.attributes(path) and
+        not lfs.attributes(path .. CatalogService.COVER_PART_SUFFIX),
+        "redirected cover bypassed approval or left a partial file")
+    assert(load(url, pending.approval).ok, "approved cover failed or leaked credentials")
+end
+local cover = CatalogService.coverTask(feed.entries[2].image, cover_path, "", "", base_url)()
 assert(cover.ok and lfs.attributes(cover_path, "mode") == "file", "cover was not cached")
 local cover_width, cover_height = CatalogService.coverDimensions(cover_path)
 assert(cover_width == 64 and cover_height == 64,
     "cover dimensions were not read before aspect-fit decoding")
 local oversized_cover_path = download_dir .. "/oversized.png"
 local oversized_cover = CatalogService.coverTask(base_url .. "/covers/oversized.png",
-    oversized_cover_path, "", "")()
+    oversized_cover_path, "", "", base_url)()
 assert(not oversized_cover.ok and
     oversized_cover.error == "cover image dimensions are too large" and
     not lfs.attributes(oversized_cover_path, "mode"),
     "oversized cover image was accepted")
 local invalid_cover_path = download_dir .. "/invalid.jpg"
 local invalid_cover = CatalogService.coverTask(base_url .. "/covers/not-an-image.jpg",
-    invalid_cover_path, "", "")()
+    invalid_cover_path, "", "", base_url)()
 assert(not invalid_cover.ok and
     invalid_cover.error == "cover file is not a supported image" and
     not lfs.attributes(invalid_cover_path, "mode") and
@@ -344,6 +362,46 @@ local file = assert(io.open(download.path, "rb"))
 local contents = file:read("*a")
 file:close()
 assert(contents == "BokOPDS emulator download fixture.\n", "download contents differ")
+
+do
+    local util = require("util")
+    local disk_usage, open = util.diskUsage, io.open
+    local plan = CatalogService.planDownload(acquisition, download_dir)
+    local function checkFailure(expected)
+        local result = CatalogService.downloadTask(plan, download_dir, "", "")()
+        assert(not result.ok and result.error:find(expected, 1, true) and
+            not lfs.attributes(plan.partial_path) and not lfs.attributes(plan.destination_path),
+            "failed download was published or left a partial file: " .. tostring(result.error))
+    end
+    io.open = function(path, mode)
+        local handle = open(path, mode)
+        if path ~= plan.partial_path then return handle end
+        return {
+            write = function(_, chunk) return handle:write(chunk) end,
+            close = function()
+                assert(handle:close())
+                return nil, "final write failed"
+            end,
+        }
+    end
+    checkFailure("final write failed")
+    io.open = open
+    plan.href = base_url .. "/empty.epub"
+    checkFailure("empty")
+    plan.href = acquisition.href
+    plan.length = 1 -- An incorrect catalog length must not bypass the streamed limit.
+    local available = 64 * 1024 * 1024
+    util.diskUsage = function() return { available = available } end
+    checkFailure("free space")
+    available = available + #contents - 1
+    checkFailure("too large")
+    for _ = 1, 2 do
+        available = available + 1
+        assert(CatalogService.downloadTask(plan, download_dir, "", "")().ok)
+        assert(os.remove(plan.destination_path))
+    end
+    util.diskUsage = disk_usage
+end
 
 local second_download = CatalogService.downloadTask(acquisition, download_dir, "", "")()
 assert(second_download.ok and second_download.path:match("Alex Author %- A Test Book%-2%.epub$"),
@@ -569,16 +627,17 @@ local opf_existing_out = KepubConverter.transformOpf(opf_existing_props)
 assert(opf_existing_out:find('properties="foo cover-image"', 1, true),
     "transformOpf did not append cover-image to existing properties")
 
--- convertFile end-to-end tests via downloaded sample.epub
+-- The first server requires credentials. The sample.epub server rejects them.
 local sample_progress_path = download_dir .. "/sample.progress"
 local sample_acq = CatalogService.planDownload({
-    href = base_url .. "/books/sample.epub",
+    href = base_url .. "/redirect-book.epub",
     type = "application/epub+zip",
     book_author = "Sample Author",
     book_title = "Sample Book",
     length = 2040,
 }, download_dir, { convert_to_kepub = true })
-local sample_dl = CatalogService.downloadTask(sample_acq, download_dir, "", "", base_url, sample_progress_path)()
+local sample_dl = CatalogService.downloadTask(sample_acq, download_dir,
+    "catalog-user", "catalog-password", base_url, sample_progress_path)()
 assert(sample_dl.ok and sample_dl.converted_kepub == true,
     "sample.epub KEPUB download/conversion failed: " .. tostring(sample_dl.error))
 assert(sample_dl.path:match("Sample Author %- Sample Book%.kepub%.epub$"),
@@ -645,6 +704,16 @@ local conv_res = KepubConverter.convertFile(sample_copy_in, sample_copy_out, fun
     table.insert(progress_events, info)
 end)
 assert(conv_res.ok and conv_res.chapters == 2, "direct convertFile failed")
+do
+    local size = assert(lfs.attributes(sample_copy_out, "size"))
+    local limited = download_dir .. "/limited.kepub.epub"
+    for _, budget in ipairs({ 1, size - 1, size, size + 1 }) do
+        local result = KepubConverter.convertFile(sample_copy_in, limited, nil, budget)
+        assert(result.ok == (budget >= size), "wrong KEPUB disk budget boundary")
+        if result.ok then assert(os.remove(limited)) end
+        assert(not lfs.attributes(limited), "partial KEPUB left after storage failure")
+    end
+end
 assert(#progress_events >= 3 and progress_events[1].percent == 0 and
     progress_events[#progress_events].percent == 100,
     "convertFile progress events did not span 0..100")

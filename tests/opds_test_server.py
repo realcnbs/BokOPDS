@@ -9,7 +9,7 @@ import time
 
 class Handler(http.server.SimpleHTTPRequestHandler):
     cover_path = None
-    redirect_url = None
+    redirect_origin = None
     protected_username = "catalog-user"
     protected_password = "catalog-password"
 
@@ -55,9 +55,24 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(payload)
             return
-        if self.path == "/redirect" and self.redirect_url:
+        redirects = {
+            "/redirect": "/auth-check",
+            "/redirect-cover": "/covers/1.jpg",
+            "/redirect-book.epub": "/books/sample.epub",
+        }
+        if self.redirect_origin and self.path in redirects:
+            if self.path != "/redirect" and not self.protected_response():
+                return
             self.send_response(302)
-            self.send_header("Location", self.redirect_url)
+            self.send_header("Location", self.redirect_origin + redirects[self.path])
+            self.end_headers()
+            return
+        if self.path in ("/books/sample.epub", "/covers/1.jpg") and "Authorization" in self.headers:
+            self.send_error(403, "Unexpected credentials at redirect target")
+            return
+        if self.path == "/empty.epub":
+            self.send_response(200)
+            self.send_header("Content-Length", "0")
             self.end_headers()
             return
         if self.path == "/covers/1.jpg" and self.cover_path:
@@ -109,10 +124,10 @@ def main():
     parser.add_argument("--cover", type=pathlib.Path, required=True)
     parser.add_argument("--certfile", type=pathlib.Path)
     parser.add_argument("--keyfile", type=pathlib.Path)
-    parser.add_argument("--redirect-url")
+    parser.add_argument("--redirect-origin")
     args = parser.parse_args()
     Handler.cover_path = args.cover
-    Handler.redirect_url = args.redirect_url
+    Handler.redirect_origin = args.redirect_origin
     handler = lambda *handler_args, **kwargs: Handler(
         *handler_args, directory=str(args.directory), **kwargs
     )

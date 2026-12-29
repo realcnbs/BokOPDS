@@ -58,11 +58,19 @@ or XML package document, 8 MiB per resource or converted chapter, and 256 MiB
 for the download and expanded book. If conversion fails, choose **Download EPUB**
 to save the original book.
 
+BokOPDS reserves 64 MiB of free space for the reader when downloading books.
+During conversion, the original EPUB and the new KEPUB must both fit.
+
 Configure Wi-Fi in the standard Kobo interface before opening BokOPDS.
 Local HTTPS catalogs work without public internet access if the reader can
 reach the server and verify its certificate. Enter the username and password
 in their separate fields. Anyone with access to the reader's storage can read
 saved credentials.
+
+When you open a book's details, covers from the catalog load automatically.
+If the cover link or a redirect points to another server, BokOPDS asks before
+contacting it. Choose **Skip** to keep browsing without sharing your IP address
+and cover request with that server. **Load cover** applies only to this request.
 
 If a catalog or search takes 15 seconds, BokOPDS asks whether to keep waiting.
 Choose **Wait longer** within 15 seconds to keep the same request running.

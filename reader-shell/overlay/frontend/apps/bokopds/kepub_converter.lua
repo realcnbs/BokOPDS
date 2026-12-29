@@ -396,6 +396,8 @@ local function writeEntry(file, directory, name, data)
     -- Version 2.0, UTF-8 names, 1980-01-01, no extra fields.
     local header = le16(20) .. le16(2048) .. le16(method) .. le16(0) .. le16(33)
         .. le32(crc) .. le32(#payload) .. le32(#data) .. le16(#name) .. le16(0)
+    assert(offset + 4 + #header + #name + #payload <= directory.max_bytes,
+        "not enough free space for KEPUB")
     assert(file:write("PK\3\4", header, name, payload))
     directory[#directory + 1] = "PK\1\2" .. le16(20) .. header .. string.rep("\0", 10)
         .. le32(offset) .. name
@@ -405,12 +407,13 @@ local function finishZip(file, directory)
     local offset = assert(file:seek())
     local records = table.concat(directory)
     local count = le16(#directory)
+    assert(offset + #records + 22 <= directory.max_bytes, "not enough free space for KEPUB")
     assert(file:write(records, "PK\5\6", le32(0), count, count, le32(#records), le32(offset), le16(0)))
     assert(file:flush())
     assert(file:close())
 end
 
-function KepubConverter.convertFile(input_path, output_path, progress_callback)
+function KepubConverter.convertFile(input_path, output_path, progress_callback, max_output_bytes)
     local function report(phase, percent, detail)
         if progress_callback then
             pcall(progress_callback, { phase = phase, percent = percent, detail = detail })
@@ -429,7 +432,7 @@ function KepubConverter.convertFile(input_path, output_path, progress_callback)
 
         assert(input_path ~= output_path, "input and output must differ")
         output = assert(io.open(output_path, "wb"))
-        local directory = {}
+        local directory = { max_bytes = max_output_bytes or math.huge }
         writeEntry(output, directory, "mimetype", MIMETYPE)
         local collected_at = 0
         local done, converted, expanded = 0, 0, #MIMETYPE

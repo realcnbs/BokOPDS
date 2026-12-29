@@ -2529,10 +2529,18 @@ function Shell:loadCover(entry)
     self:invalidate("full")
     UIManager:forceRePaint()
     Trapper:wrap(function()
-        local completed, result = Trapper:dismissableRunInSubprocess(
-            CatalogService.coverTask(remote_url, path, self.current_catalog.username,
-                self.current_catalog.password, self.current_catalog.url), self)
-        self.busy, self.dismiss_callback = nil, nil
+        local catalog = self.current_catalog
+        local completed, result, approval
+        repeat
+            completed, result = Trapper:dismissableRunInSubprocess(
+                CatalogService.coverTask(remote_url, path, catalog.username,
+                    catalog.password, catalog.url, approval), self)
+            self.dismiss_callback = nil
+            approval = completed and result and result.approval
+        until not approval or not Trapper:confirm(
+            "Load this cover from " .. approval.origin .. "?\nThis server will see your IP address and which cover you request.",
+            "Skip", "Load cover")
+        self.busy = nil
         if completed and result and result.ok then
             entry.cover_path = path
             table.insert(self.cover_cache, path)
