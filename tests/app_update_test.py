@@ -125,15 +125,21 @@ assert(update.stage(read("next"), "1.11.0"))
     run('assert(update.recovered and update.version == "1.10.0")')
     (updates / "current").write_bytes((runtime / "tampered").read_bytes())
     run('assert(update.version == "1.9.0" and not package.preload["apps/bokopds/main"])')
-    # Start the real launcher with a signed app that exits after the health check.
-    main = bundle["modules"]["main"].replace(
-        'UIManager:show(shell, "full")',
-        'UIManager:show(shell, "full"); UIManager:scheduleIn(2.5, function() UIManager:quit(0) end)')
-    trial = write("healthy", modules={**bundle["modules"], "main": main})
-    (updates / "pending").write_bytes(trial)
-    subprocess.run(["./luajit", "bokopds.lua"], cwd=runtime, env=env, timeout=14,
-                   check=True, stdout=subprocess.DEVNULL)
-    assert (updates / "current").read_bytes() == trial
+    # Both explicit exits must keep a healthy trial even before the two-second check.
+    for delay, action in [(0.2, 'shell:activate("quit")'),
+                          (0.2, 'shell:activate("download-summary-finish")'),
+                          (2.5, 'UIManager:quit(0)')]:
+        main = bundle["modules"]["main"].replace(
+            'UIManager:show(shell, "full")',
+            f'UIManager:show(shell, "full"); UIManager:scheduleIn({delay}, function() {action} end)')
+        trial = write("healthy", modules={**bundle["modules"], "main": main})
+        (updates / "pending").write_bytes(trial)
+        subprocess.run(["./luajit", "bokopds.lua"], cwd=runtime, env=env, timeout=14,
+                       check=True, stdout=subprocess.DEVNULL)
+        assert (updates / "current").read_bytes() == trial, action
+        run('assert(update.version == "1.10.0" and not update.recovered)')
+        (updates / "current").unlink()
+    (updates / "current").write_bytes(good)
     # The UI must request an app restart only after the verified file is durable.
     run("""
 G_defaults = require("luadefaults"):open()
@@ -162,6 +168,11 @@ assert(ui:run() == 85 and not shell.status_error)
 """)
     assert (updates / "pending").read_bytes() == (runtime / "next").read_bytes()
     (updates / "pending").write_bytes(good)
+    # USB rollback keeps settings but moves both pending and installed overrides off the reader.
+    backup = runtime / "backup"
+    updates.rename(backup)
+    run('assert(update.version == "1.9.0" and not update.testing and not update.recovered)')
+    backup.rename(updates)
     (runtime / "VERSION").write_text("2.0.0")
     run('assert(update.version == "2.0.0" and not update.testing)')
 

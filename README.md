@@ -54,7 +54,8 @@ once a day on launch if Wi-Fi is already connected. Installation always
 requires confirmation.
 
 Changes to the Kobo integration or reader runtime still require a
-[manual update](docs/DEVICE_INSTALLATION.md).
+[manual update](docs/DEVICE_INSTALLATION.md). To restore an older version,
+follow the [USB rollback steps](docs/DEVICE_INSTALLATION.md#usb-rollback).
 
 <p align="center">
   <img src="docs/assets/screenshots/preferences.png" width="40%"

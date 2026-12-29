@@ -54,12 +54,22 @@ The reader should install the update and restart. On a supported device,
 
 Once you have installed a version with **Settings → App updates**, check
 there for new releases. Confirming **Install** downloads a signed app
-package and restarts BokOPDS. Leave it open for a few seconds. If startup
+package and restarts BokOPDS. If startup
 fails, the next launch restores the last working version. A network error,
 invalid signature or incompatible package leaves the installed app in place.
 
 Use the USB steps above if the release requires a different reader runtime
 or system integration. The in-app updater never installs `KoboRoot.tgz`.
+
+## USB rollback
+
+1. Check that the older release supports your model and firmware. Exit
+   BokOPDS, connect over USB and back up `.adds/bokopds/state/` to your computer.
+2. Move `.adds/bokopds/state/app-updates/` off the reader if it exists.
+   Otherwise a newer installed or pending update can override the older USB
+   version. Leave the rest of the settings in place.
+3. [Install the older release](#copy-the-update) using its `KoboRoot.tgz`.
+   Never overwrite a pending update.
 
 ## If BokOPDS does not appear
 
