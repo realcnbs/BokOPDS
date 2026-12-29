@@ -42,7 +42,8 @@ The complete guide also explains checksum verification and uninstalling:
 
 ## Update BokOPDS
 
-> **Preview** · In-app updates and KEPUB conversion are not included in v0.5.11.
+If you're upgrading from v0.5.11 or earlier, [install v0.6.0 or later over USB](#install)
+to get the updater.
 
 Open **Settings → App updates → Check for updates**. If a compatible
 release is available, choose **Download and install** and confirm. Only
@@ -52,9 +53,8 @@ BokOPDS restarts. Books, catalogs and preferences stay in place.
 once a day on launch if Wi-Fi is already connected. Installation always
 requires confirmation.
 
-If you don't see **App updates**, install a release that includes the
-updater over USB first. Changes to the Kobo integration or reader runtime
-still require a [manual update](docs/DEVICE_INSTALLATION.md).
+Changes to the Kobo integration or reader runtime still require a
+[manual update](docs/DEVICE_INSTALLATION.md).
 
 <p align="center">
   <img src="docs/assets/screenshots/preferences.png" width="40%"

@@ -1,9 +1,24 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 - 2026-12-29
 
-- Added optional update checks and signed app-only updates under Settings.
+**Install this release over USB.** Check [device compatibility](https://github.com/realcnbs/BokOPDS/blob/v0.6.0/COMPATIBILITY.md)
+before copying `KoboRoot.tgz` to `.kobo`. Never overwrite a pending update.
+See the [installation guide](https://github.com/realcnbs/BokOPDS/blob/v0.6.0/docs/DEVICE_INSTALLATION.md).
+
+- Convert EPUBs to KEPUB on your Kobo. Choose **Download as KEPUB** for one
+  book, convert a batch, or set it as your default. Follow progress by
+  chapter and cancel at any time. Thanks to @KallDrexx for #3.
+- Check for future signed app updates in **Settings → App updates**.
+  Daily checks are optional and installation requires your approval.
   Runtime and system updates still require USB.
+- Check downloaded books before adding them to the library. BokOPDS now
+  rejects malformed archives and detected scripts in ebook markup.
+  Some interactive books may no longer download.
+- Browse local HTTPS catalogs over Wi-Fi without public internet access.
+  Relative links now work after redirects.
+- Choose whether to keep waiting for a slow catalog or search. Cancelling
+  a batch stops the queue even if the current book just finished saving.
 
 ## 0.5.11 - 2026-11-26
 
