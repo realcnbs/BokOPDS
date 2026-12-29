@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.2 - 2026-12-29
+
+Look for the new **bo** icon in your Kobo’s home navigation. The selected
+icon switches to white on black for contrast on E Ink.
+
+**Install over USB**, even if you already use BokOPDS. The in-app updater
+cannot replace the menu icons. Check [device compatibility](https://github.com/realcnbs/BokOPDS/blob/v0.6.2/COMPATIBILITY.md)
+and follow the [USB guide](https://github.com/realcnbs/BokOPDS/blob/v0.6.2/docs/DEVICE_INSTALLATION.md)
+to copy `KoboRoot.tgz` into `.kobo`. Never overwrite a pending update.
+
 ## 0.6.1 - 2026-12-29
 
 On **BokOPDS 0.6.0**, open **Settings → App updates → Check for updates**

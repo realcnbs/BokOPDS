@@ -1,7 +1,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
-  <rect width="64" height="64" fill="none"/>
-  <path d="M12 10h30a8 8 0 0 1 8 8v34H20a8 8 0 0 1-8-8V10Z"
-        fill="black" stroke="black" stroke-width="4" stroke-linejoin="round"/>
-  <path d="M20 10v34a8 8 0 0 0-8 8M27 23h15M27 32h15"
-        fill="none" stroke="white" stroke-width="4" stroke-linecap="round"/>
+  <title>BokOPDS</title>
+  <rect x="0" y="0" width="64" height="64" rx="12"/>
+  <g fill="white" transform="translate(6 6) scale(.8125)">
+    <path fill-rule="evenodd" d="M2 8Q2 6 4 6H9Q11 6 11 8V18.92A14 14 0 1 1 16 46H4Q2 46 2 44Z
+      M9.5 32a6.5 6.5 0 1 0 13 0a6.5 6.5 0 1 0-13 0Z"/>
+    <path fill-rule="evenodd" d="M34 32a14 14 0 1 0 28 0a14 14 0 1 0-28 0Z
+      M41.5 32a6.5 6.5 0 1 0 13 0a6.5 6.5 0 1 0-13 0Z"/>
+  </g>
 </svg>

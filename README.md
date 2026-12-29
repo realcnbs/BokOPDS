@@ -1,4 +1,4 @@
-# BokOPDS
+# <img src="assets/menu-book-active.svg" width="36" height="36" alt=""> BokOPDS
 
 BokOPDS lets you browse OPDS catalogs and download books from the standard
 home screen on supported Kobo e-readers. It does not install a separate reading

@@ -44,6 +44,10 @@ for relative in \
     data/KoboUSBMS.tar.gz; do
     [ -f "${app}/${relative}" ] || { echo "missing package path: ${relative}" >&2; exit 1; }
 done
+for icon in menu-book.png menu-book-active.png; do
+    cmp -s "${app}/${icon}" "${project_dir}/assets/${icon}" || {
+        echo "packaged icon differs from source: ${icon}" >&2; exit 1; }
+done
 source_revision=$(cat "${app}/SOURCE_REVISION")
 cmp -s "${app}/compatibility.json" "${project_dir}/compatibility.json" || {
     echo "packaged compatibility manifest differs from the generated source" >&2; exit 1; }
