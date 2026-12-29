@@ -12,6 +12,8 @@ The Lua application lives in
 
 - `shell.lua` draws the interface, handles navigation, and saves user settings.
 - `catalog_service.lua` reads OPDS feeds, covers, and download links.
+- `kepub_converter.lua` converts downloaded EPUB files into KEPUB on device
+  with progress reporting.
 - `secure_http.lua` handles HTTPS, authentication, redirects, and response
   limits.
 - `subprocess_guard.lua` stops network workers if the main app crashes.

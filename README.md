@@ -47,6 +47,8 @@ The complete guide also explains checksum verification and uninstalling:
 - Bookmark a catalog page and return to it later.
 - Choose preferred book languages.
 - Download one book or select several across pages.
+- Convert EPUB downloads to KEPUB (`.kepub.epub`) directly on the reader with
+  live progress updates.
 - Add completed downloads to the built-in library.
 - Use English and Russian keyboard layouts.
 
