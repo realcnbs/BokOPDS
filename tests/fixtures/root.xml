@@ -20,7 +20,7 @@
     <summary type="text">A concise description.</summary>
     <updated>2026-08-05T11:00:00Z</updated>
     <link rel="http://opds-spec.org/image" href="/covers/1.jpg" type="image/jpeg"/>
-    <link rel="http://opds-spec.org/acquisition/open-access" href="/books/1.epub" type="application/epub+zip"/>
+    <link rel="http://opds-spec.org/acquisition/open-access" href="/books/sample.epub" type="application/epub+zip"/>
     <link rel="http://opds-spec.org/acquisition/open-access" href="/books/1.pdf" type="application/pdf"/>
   </entry>
 </feed>

@@ -18,27 +18,32 @@ G_defaults = require("luadefaults"):open()
 G_reader_settings = require("luasettings"):wrap({language="en"})
 local converter = require("apps/bokopds/kepub_converter")
 local dir = os.getenv("KO_HOME")
+local direct = converter.validateFile(dir.."/in.epub")
+assert(direct.ok == (os.getenv("EXPECT_VALID") == "1"), direct.error or "accepted invalid EPUB")
 local last
 local r = converter.convertFile(dir.."/in.epub", dir.."/out.epub", function(p) last = p.percent end)
 assert(r.ok == (last == 100), "incorrect final progress")
+if r.ok then assert(converter.validateFile(dir.."/out.epub").ok, "invalid output KEPUB") end
 print(r.ok and "ok" or r.error)
 """
 
 
-def convert(entries, expected="ok", limit=None):
+def convert(entries, expected="ok", limit=None, *, conversion_only=False):
     with ZipFile(source, "w", ZIP_DEFLATED) as book:
         for name, data in entries.items():
             book.writestr(name, data)
-    run_conversion(expected, limit)
+    run_conversion(expected, limit, conversion_only)
 
 
-def run_conversion(expected="ok", limit=None):
+def run_conversion(expected="ok", limit=None, conversion_only=False):
     def limit_writes():
         signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
         resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
 
     output.unlink(missing_ok=True)
-    result = subprocess.run(["./luajit", "-e", RUN], env={**os.environ, "KO_HOME": folder, "LC_ALL": "C"},
+    valid_input = expected == "ok" or conversion_only
+    env = {**os.environ, "KO_HOME": folder, "LC_ALL": "C", "EXPECT_VALID": str(int(valid_input))}
+    result = subprocess.run(["./luajit", "-e", RUN], env=env,
                             preexec_fn=limit_writes if limit else None,
                             check=True, stdout=subprocess.PIPE, text=True)
     message = result.stdout.splitlines()[-1]
@@ -102,7 +107,7 @@ with tempfile.TemporaryDirectory() as folder:
         assert book.read("OEBPS/cover.png") == data["OEBPS/cover.png"]
 
     size = output.stat().st_size
-    convert(data, "File too large", size - 1)
+    convert(data, "File too large", size - 1, conversion_only=True)
     convert(data, limit=size)
     convert(data, limit=size + 1)
     convert({"index.html": b"<html/>"}, "mimetype")
@@ -110,11 +115,20 @@ with tempfile.TemporaryDirectory() as folder:
     convert({k: v for k, v in data.items() if k != "OEBPS/ch2.xhtml"}, "missing EPUB file")
     convert({**data, OPF: data[OPF].replace(b'idref="ch1"', b'idref="unknown"')}, "unknown spine")
     convert({**data, "OEBPS/ch2.xhtml": b"<html><body></html>"}, "mismatched")
+    for markup in (b"<script/>", b'<p onclick="">Test</p>', b"<iframe/>",
+                   b'<a href="javascript:">Link</a>'):
+        convert({**data, "OEBPS/ch2.xhtml": b"<html><body>" + markup + b"</body></html>"},
+                "unsupported active")
+    convert({**data, "OEBPS/asset.svg": b"<svg><script/></svg>"}, "unsupported active")
+    convert({**data, OPF: data[OPF].replace(b'id="ch1"', b'id="ch1" properties="scripted"')},
+            "unsupported scripted")
+    convert({**data, "OEBPS/extra.js": b""}, "unsupported scripted")
     convert({**data, "OEBPS/ch2.xhtml": b"<html><body>" + b"x. " * 200000 + b"</body></html>"},
-            "converted chapter too large")
+            "converted chapter too large", conversion_only=True)
     for delta in (-1, 0, 1):
         xml = b"<html><body></body></html>".ljust(2 * 1024**2 + delta)
-        convert({**data, "OEBPS/ch2.xhtml": xml}, "invalid chapter size" if delta > 0 else "ok")
+        convert({**data, "OEBPS/ch2.xhtml": xml}, "invalid chapter size" if delta > 0 else "ok",
+                conversion_only=True)
         binary = bytes(8 * 1024**2 + delta)
         convert({**data, "cover.jpg": binary}, "oversized ZIP entry" if delta > 0 else "ok")
         entries = {str(i): b"" for i in range(4096 + delta - len(data))}

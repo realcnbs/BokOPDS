@@ -537,8 +537,9 @@ function Shell:preferredAcquisition(entry)
     local ranks = { KEPUB = 1, EPUB = 2, PDF = 3, FB2 = 4 }
     local best, best_rank
     for _, acquisition in ipairs(entry.acquisitions or {}) do
-        local rank = ranks[CatalogService.formatName(acquisition)] or 10
-        if not best or rank < best_rank then best, best_rank = acquisition, rank end
+        local name = CatalogService.formatName(acquisition)
+        local rank = ranks[name] or 10
+        if name and (not best or rank < best_rank) then best, best_rank = acquisition, rank end
     end
     return best
 end
@@ -1541,7 +1542,7 @@ function Shell:drawDetail(bb)
         if name == "KEPUB" then has_native_kepub = true end
         if name == "KEPUB" or name == "EPUB" or name == "PDF" then
             table.insert(preferred, acquisition)
-        else
+        elseif name then
             table.insert(other, acquisition)
         end
     end
@@ -1592,7 +1593,7 @@ function Shell:drawDetail(bb)
     elseif #preferred == 0 then
         local empty = self:rect(24, contentY(button_y), 710, 78)
         self:drawPanel(content_bb, empty, 10, LINE, PAPER, 1)
-        self:drawText(content_bb, "No EPUB or PDF download available", 48,
+        self:drawText(content_bb, "No supported download available", 48,
             contentY(button_y + 10), 662, 58,
             20, false, MUTED, true)
         button_y = button_y + 88
@@ -2325,9 +2326,10 @@ function Shell:download(acquisition, entry, convert_to_kepub)
     local catalog = self.current_catalog
     local will_convert = (convert_to_kepub == true) and
         CatalogService.isConvertibleEpub(acquisition)
-    local planned = CatalogService.planDownload(
+    local planned, err = CatalogService.planDownload(
         self:downloadAcquisition(acquisition, entry), catalog.download_directory,
         { convert_to_kepub = will_convert })
+    if not planned then return self:setStatus(err, true) end
     local progress_path = self:makeProgressPath()
     local download_title = "Downloading " .. CatalogService.formatName(acquisition)
     Trapper:wrap(function()
@@ -2398,6 +2400,10 @@ function Shell:runDownloadQueue(queue, catalog, convert_to_kepub)
             CatalogService.isConvertibleEpub(queued.value.acquisition)
         local planned = CatalogService.planDownload(queued.value.acquisition,
             catalog.download_directory, { convert_to_kepub = item_convert })
+        if not planned then
+            failed_count = failed_count + 1
+            goto next_download
+        end
         local progress_path = self:makeProgressPath()
         local batch_prefix = string.format("%d/%d • ", index, #queue)
         local download_title = "Downloading " .. CatalogService.formatName(queued.value.acquisition)
@@ -2440,6 +2446,7 @@ function Shell:runDownloadQueue(queue, catalog, convert_to_kepub)
             failed_count = failed_count + 1
         end
         if cancelled then break end
+        ::next_download::
     end
     self:stopProgressPolling()
     self.busy, self.dismiss_callback = nil, nil

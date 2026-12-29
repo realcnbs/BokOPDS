@@ -52,11 +52,18 @@ The complete guide also explains checksum verification and uninstalling:
 - Add completed downloads to the built-in library.
 - Use English and Russian keyboard layouts.
 
-Choose **Download as KEPUB** for on-device conversion. To keep memory use
-bounded, conversion supports up to 4,096 ZIP entries, 2 MiB per source chapter
-or XML package document, 8 MiB per resource or converted chapter, and 256 MiB
-for the download and expanded book. If conversion fails, choose **Download EPUB**
-to save the original book.
+BokOPDS accepts EPUB, KEPUB, PDF, MOBI, FB2, HTML and TXT. A ZIP download
+must contain a single FB2, HTML or TXT document. The app checks files before
+adding them to the library. It rejects detected scripts in ebook markup,
+so some interactive books won't download. Use catalogs you trust. These
+checks cannot guarantee that a book is safe to open.
+
+EPUB and KEPUB files can have up to 4,096 ZIP entries, 2 MiB per XML package
+document, 8 MiB per resource and 256 MiB each for the download and expanded
+book. **Download as KEPUB** converts EPUBs on the reader and limits source
+chapters to 2 MiB. **Download EPUB** saves the original after validation.
+Standalone FB2 and HTML documents and documents inside ZIP files are
+limited to 8 MiB.
 
 BokOPDS reserves 64 MiB of free space for the reader when downloading books.
 During conversion, the original EPUB and the new KEPUB must both fit.

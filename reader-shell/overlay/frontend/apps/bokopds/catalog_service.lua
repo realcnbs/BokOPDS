@@ -570,42 +570,47 @@ function CatalogService.formatBytes(value)
     return string.format("%d B", bytes)
 end
 
-local function isKepubMediaOrUrl(media_type, remote_url)
-    local media = tostring(media_type or ""):lower()
-    if media:find("kepub", 1, true) or media:find("kobo", 1, true) then
-        return true
-    end
-    local parsed = socket_url.parse(remote_url or "") or {}
+local formats = {
+    [".epub"] = "EPUB", [".kepub.epub"] = "KEPUB", [".pdf"] = "PDF",
+    [".fb2"] = "FB2", [".fb2.zip"] = "FB2", [".mobi"] = "MOBI",
+    [".html"] = "HTML", [".html.zip"] = "HTML", [".txt"] = "TXT", [".txt.zip"] = "TXT",
+}
+local media_extensions = {
+    ["application/epub+zip"] = ".epub", ["application/epub"] = ".epub",
+    ["application/x-kobo-epub+zip"] = ".kepub.epub", ["application/kepub+zip"] = ".kepub.epub",
+    ["application/x-kepub+zip"] = ".kepub.epub", ["application/pdf"] = ".pdf",
+    ["application/fb2+zip"] = ".fb2.zip", ["application/x-zip-compressed-fb2"] = ".fb2.zip",
+    ["application/x-fictionbook+xml"] = ".fb2", ["application/fb2+xml"] = ".fb2",
+    ["application/fb2"] = ".fb2", ["application/x-mobipocket-ebook"] = ".mobi",
+    ["text/html"] = ".html", ["application/xhtml+xml"] = ".html", ["text/plain"] = ".txt",
+}
+
+-- Only a known format can supply a filename suffix. Catalog titles are display text.
+local function extensionFor(acquisition)
+    local media = tostring(acquisition.type or ""):lower():match("^%s*([^;%s]*)")
+    local extension = media_extensions[media]
+    local parsed = socket_url.parse(acquisition.href or "") or {}
     local path = util.urlDecode(parsed.path or ""):lower()
-    return path:match("%.kepub%.epub$") ~= nil
+    if extension == ".epub" and path:match("%.kepub%.epub$") then return ".kepub.epub" end
+    if extension then return extension end
+    if media ~= "" and media ~= "application/octet-stream" and media ~= "application/zip" then
+        return nil
+    end
+    local suffix = path:match("(%.kepub%.epub)$") or path:match("(%.[%w]+%.zip)$")
+        or path:match("(%.[%w]+)$")
+    return formats[suffix] and suffix
+end
+
+function CatalogService.formatName(acquisition)
+    return formats[extensionFor(acquisition)]
 end
 
 function CatalogService.isKepub(acquisition)
-    if type(acquisition) ~= "table" then return false end
-    return isKepubMediaOrUrl(acquisition.type, acquisition.href)
+    return type(acquisition) == "table" and extensionFor(acquisition) == ".kepub.epub"
 end
 
 function CatalogService.isConvertibleEpub(acquisition)
-    return CatalogService.formatName(acquisition) == "EPUB"
-end
-
-local function extensionFor(media_type, remote_url, convert_to_kepub)
-    if convert_to_kepub or isKepubMediaOrUrl(media_type, remote_url) then
-        return ".kepub.epub"
-    end
-    local media = tostring(media_type or ""):lower()
-    if media:find("epub", 1, true) then return ".epub" end
-    if media:find("pdf", 1, true) then return ".pdf" end
-    if media:find("fb2+zip", 1, true) then return ".fb2.zip" end
-    if media:find("fb2", 1, true) then return ".fb2" end
-    if media:find("mobipocket", 1, true) then return ".mobi" end
-    if media:find("html", 1, true) then return ".html" end
-    if media:find("text/plain", 1, true) then return ".txt" end
-    local parsed = socket_url.parse(remote_url or "") or {}
-    local path = util.urlDecode(parsed.path or ""):lower()
-    return path:match("(%.fb2%.zip)$") or
-        path:match("(%.html%.zip)$") or path:match("(%.txt%.zip)$") or
-        path:match("(%.[%w]+)$") or ".book"
+    return extensionFor(acquisition) == ".epub"
 end
 
 local function truncateUtf8Bytes(value, maximum)
@@ -646,7 +651,7 @@ local function filenameBase(acquisition)
         local parsed = socket_url.parse(acquisition.href or "") or {}
         base = cleanFilenamePart(util.urlDecode(
             (parsed.path or ""):match("([^/]+)$") or "Book"))
-        local known_extension = extensionFor(acquisition.type, acquisition.href, false)
+        local known_extension = extensionFor(acquisition)
         if base:lower():sub(-#known_extension) == known_extension then
             base = base:sub(1, -#known_extension - 1)
         end
@@ -659,7 +664,8 @@ local function availablePath(directory, acquisition)
     local lfs = require("libs/libkoreader-lfs")
     local convert = acquisition.convert_to_kepub and
         CatalogService.isConvertibleEpub(acquisition)
-    local extension = extensionFor(acquisition.type, acquisition.href, convert)
+    local extension = convert and ".kepub.epub" or extensionFor(acquisition)
+    if not extension then return nil end
     local original_base = filenameBase(acquisition)
     local sequence = 1
     while true do
@@ -676,7 +682,8 @@ end
 function CatalogService.suggestedFilename(acquisition)
     local convert = acquisition.convert_to_kepub and
         CatalogService.isConvertibleEpub(acquisition)
-    local extension = extensionFor(acquisition.type, acquisition.href, convert)
+    local extension = convert and ".kepub.epub" or extensionFor(acquisition)
+    if not extension then return nil end
     local base = truncateUtf8Bytes(filenameBase(acquisition),
         MAX_FILENAME_BYTES - #extension):gsub("[%.%s]+$", "")
     return (base ~= "" and base or "Book") .. extension
@@ -738,6 +745,7 @@ function CatalogService.planDownload(acquisition, directory, options)
     planned.convert_to_kepub = (want_convert and
         CatalogService.isConvertibleEpub(planned)) and true or false
     planned.destination_path = availablePath(directory, planned)
+    if not planned.destination_path then return nil, "Unsupported book format" end
     planned.partial_path = planned.destination_path .. ".bokopds.part"
     if planned.convert_to_kepub then
         planned.convert_partial_path = planned.destination_path .. ".convert.bokopds.part"
@@ -758,15 +766,23 @@ function CatalogService.downloadTask(acquisition, directory, username, password,
         util.makePath(directory)
         local planned = acquisition.destination_path and acquisition
             or CatalogService.planDownload(acquisition, directory)
+        local extension = extensionFor(acquisition)
+        if not planned or not extension then return { ok = false, error = "Unsupported book format" } end
         local final_path, partial_path = planned.destination_path, planned.partial_path
         local convert_partial_path = planned.convert_partial_path
-        local converter = convert_partial_path and require("apps/bokopds/kepub_converter")
+        local epub = (extension == ".epub" or extension == ".kepub.epub")
+            and require("apps/bokopds/kepub_converter")
+        local validation = require("apps/bokopds/book_validation")
         os.remove(partial_path)
         if convert_partial_path then os.remove(convert_partial_path) end
 
         local budget = bookSpace(directory)
         if budget <= 0 then return { ok = false, error = "Not enough free space for download" } end
-        if converter then budget = math.min(budget, converter.MAX_BYTES) end
+        if epub or extension:sub(-4) == ".zip" then
+            budget = math.min(budget, validation.MAX_BYTES)
+        elseif extension == ".fb2" or extension == ".html" then
+            budget = math.min(budget, validation.MAX_ENTRY)
+        end
         local expected_length = numberValue(acquisition.length)
         if expected_length and expected_length <= 0 then expected_length = nil end
         if progress_path then
@@ -801,8 +817,8 @@ function CatalogService.downloadTask(acquisition, directory, username, password,
             return { ok = false, error = response.error }
         end
 
-        if converter then
-            local result = converter.convertFile(partial_path, convert_partial_path,
+        if convert_partial_path then
+            local result = epub.convertFile(partial_path, convert_partial_path,
                 progress_path and function(info)
                     if info.percent < 100 then
                         CatalogService.writeProgress(progress_path, info.phase, info.percent, info.detail)
@@ -821,12 +837,20 @@ function CatalogService.downloadTask(acquisition, directory, username, password,
             os.remove(partial_path)
             return { ok = false, error = "Downloaded file is empty or missing" }
         end
+        if not convert_partial_path then
+            local result = epub and epub.validateFile(partial_path)
+                or validation.validateFile(partial_path, extension, size)
+            if not result.ok then
+                os.remove(partial_path)
+                return { ok = false, error = "Book rejected: " .. result.error }
+            end
+        end
         local renamed, rename_error = os.rename(partial_path, final_path)
         if not renamed then
             os.remove(partial_path)
             return { ok = false, error = rename_error }
         end
-        if converter and progress_path then
+        if convert_partial_path and progress_path then
             CatalogService.writeProgress(progress_path, "finalizing", 100, "KEPUB saved (100%)")
         end
         return { ok = true, path = final_path, size = size, headers = response.headers,
@@ -877,19 +901,6 @@ function CatalogService.cleanupCoverPartFiles(directory)
             os.remove(directory .. "/" .. name)
         end
     end
-end
-
-function CatalogService.formatName(acquisition)
-    if CatalogService.isKepub(acquisition) then return "KEPUB" end
-    local media_type = (acquisition.type or ""):lower()
-    if media_type:find("epub", 1, true) then return "EPUB" end
-    if media_type:find("pdf", 1, true) then return "PDF" end
-    if media_type:find("fb2", 1, true) then return "FB2" end
-    if media_type:find("mobipocket", 1, true) then return "MOBI" end
-    if media_type:find("html", 1, true) then return "HTML" end
-    if media_type:find("text/plain", 1, true) then return "TXT" end
-    if acquisition.title and acquisition.title ~= "" then return acquisition.title:upper() end
-    return "FILE"
 end
 
 return CatalogService

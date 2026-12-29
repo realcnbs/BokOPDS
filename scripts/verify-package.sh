@@ -34,7 +34,7 @@ for relative in \
     VERSION SOURCE_REVISION COMPATIBILITY.md compatibility.json COPYING \
     data/ca-bundle.crt frontend/apps/bokopds/main.lua \
     frontend/apps/bokopds/shell.lua frontend/apps/bokopds/catalog_service.lua \
-    frontend/apps/bokopds/kepub_converter.lua \
+    frontend/apps/bokopds/kepub_converter.lua frontend/apps/bokopds/book_validation.lua \
     frontend/apps/bokopds/secure_http.lua frontend/apps/bokopds/subprocess_guard.lua \
     frontend/apps/bokopds/opdsparser.lua \
     licenses/BokOPDS.txt licenses/THIRD_PARTY.md licenses/sbom.cdx.json \

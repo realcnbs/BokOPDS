@@ -12,6 +12,8 @@ The Lua application lives in
 
 - `shell.lua` draws the interface, handles navigation, and saves user settings.
 - `catalog_service.lua` reads OPDS feeds, covers, and download links.
+- `book_validation.lua` checks downloaded documents and provides the ZIP
+  and markup checks shared with the EPUB converter.
 - `kepub_converter.lua` converts downloaded EPUB files into KEPUB on device
   with progress reporting.
 - `secure_http.lua` handles HTTPS, authentication, redirects, and response
@@ -63,6 +65,16 @@ does nothing.
   they arrive and reserve 64 MiB on the destination filesystem. Conversion
   checks free space again while the original EPUB is still on disk.
 - Downloads cannot escape the configured books directory.
+- The UI and downloader use the same list of accepted formats. A catalog
+  title cannot select a format. Missing or generic media types require a
+  recognized filename suffix.
+- Direct EPUB and KEPUB downloads use the converter's archive, package,
+  reading order and chapter checks without writing a new archive. Scripted
+  EPUBs and detected active markup in HTML, SVG and FB2 are rejected.
+- PDF checks cover the header, trailer and cross-reference offset. MOBI
+  checks cover the file header and first record. These checks catch format
+  mismatches and some corruption. They do not inspect all embedded content
+  or establish that Kobo's native parsers can safely process a file.
 
 ## Saved data
 

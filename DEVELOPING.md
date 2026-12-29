@@ -48,9 +48,11 @@ The suite covers OPDS 1 and OPDS 2 parsing, navigation, search, authentication,
 downloads, cancellation, TLS errors, different screen sizes, and screenshot
 smoke tests.
 
-Both TeamCity builds run the KEPUB tests as part of this suite. The tests
-convert three complete Project Gutenberg books and check the ZIP structure,
-reading order, chapter text, Kobo span IDs, and unchanged assets.
+Both TeamCity builds run the book validation and KEPUB tests as part of this
+suite. They check rejection of malformed files and active markup, validate
+three complete Project Gutenberg books before and after conversion, and
+check ZIP structure, reading order, chapter text, Kobo span IDs and unchanged
+assets.
 
 | Book | EPUB | Original file in `tests/fixtures/books/` |
 |---|---|---|

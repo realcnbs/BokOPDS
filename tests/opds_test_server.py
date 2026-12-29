@@ -40,7 +40,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if self.path == "/protected-book.epub":
             if not self.protected_response():
                 return
-            payload = (pathlib.Path(self.directory) / "books" / "1.epub").read_bytes()
+            payload = (pathlib.Path(self.directory) / "books" / "sample.epub").read_bytes()
             self.send_response(200)
             self.send_header("Content-Type", "application/epub+zip")
             self.send_header("Content-Length", str(len(payload)))

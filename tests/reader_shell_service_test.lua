@@ -361,7 +361,9 @@ assert(download.path:match("Alex Author %- A Test Book%.epub$"),
 local file = assert(io.open(download.path, "rb"))
 local contents = file:read("*a")
 file:close()
-assert(contents == "BokOPDS emulator download fixture.\n", "download contents differ")
+local original = assert(io.open("../../tests/fixtures/books/sample.epub", "rb"))
+assert(contents == original:read("*a"), "direct download changed the EPUB")
+original:close()
 
 do
     local util = require("util")
@@ -508,7 +510,7 @@ Trapper.dismissableRunInSubprocess = function(_, task)
     assert(task().ok)
     return false -- Cancel arrived after the book was renamed.
 end
-local item = { acquisition = { href = base_url .. "/books/1.epub", type = "application/epub+zip" } }
+local item = { acquisition = { href = base_url .. "/books/sample.epub", type = "application/epub+zip" } }
 local queue = {
     { key = "first", value = item }, { key = "second", value = item },
 }
@@ -518,7 +520,6 @@ assert(lfs.attributes(files[1].path, "size") > 0)
 
 -- A conversion that finishes just before cancellation still counts, but the queue stops.
 workers = 0
-item.acquisition.href = base_url .. "/books/sample.epub"
 done, failed, cancelled, keys, files = shell:runDownloadQueue(queue, catalog, true)
 assert(cancelled and workers == 1 and done == 1 and failed == 0 and keys[1] == "first")
 assert(files[1].converted_kepub and files[1].path:match("%.kepub%.epub$"))
@@ -748,5 +749,76 @@ local unsafe_res = KepubConverter.convertFile(unsafe_zip, unsafe_out)
 assert(not unsafe_res.ok and tostring(unsafe_res.error):find("unsafe path", 1, true) and
     not lfs.attributes(unsafe_out, "mode"),
     "convertFile accepted a path-traversal archive")
+
+do
+    local unsupported = { href = base_url .. "/books/book.unknown", title = "EPUB" }
+    assert(not CatalogService.suggestedFilename(unsupported))
+    assert(not CatalogService.planDownload(unsupported, download_dir))
+    assert(not shell:preferredAcquisition({ acquisitions = { unsupported } }))
+    assert(not CatalogService.formatName({ href = base_url .. "/book.epub", type = "application/unknown" }))
+    assert(CatalogService.formatName({ href = base_url .. "/book.PDF?download", type = "application/octet-stream" }) == "PDF")
+    assert(CatalogService.formatName({ href = base_url .. "/file", type = "application/epub+zip; charset=utf-8" }) == "EPUB")
+    local native = { href = base_url .. "/books/sample.epub", type = "application/x-kobo-epub+zip" }
+    local good = CatalogService.downloadTask(native, download_dir, "", "")()
+    assert(good.ok and good.path:match("%.kepub%.epub$") and not good.converted_kepub)
+
+    -- Untrusted responses must never reach the library, including in a mixed queue.
+    local refreshes, original_refresh = 0, shell.markLibraryRefresh
+    shell.markLibraryRefresh = function() refreshes = refreshes + 1; return true end
+    Trapper.dismissableRunInSubprocess = function(_, task) return true, task() end
+    local mixed = { { key = "unknown", value = { acquisition = unsupported } } }
+    local invalid = {}
+    for i, media in ipairs({ "application/epub+zip", "application/x-kobo-epub+zip", "application/pdf" }) do
+        local bad = { href = base_url .. "/books/1.epub", type = media, book_title = "Invalid " .. i }
+        invalid[i] = CatalogService.planDownload(bad, download_dir)
+        mixed[#mixed + 1] = { key = "invalid" .. i, value = { acquisition = bad } }
+    end
+    mixed[#mixed + 1] = { key = "valid", value = { acquisition = native } }
+    local saved, rejected, stopped = shell:runDownloadQueue(mixed, catalog)
+    assert(saved == 1 and rejected == 4 and not stopped and refreshes == 1)
+    for _, plan in ipairs(invalid) do
+        assert(not lfs.attributes(plan.destination_path) and not lfs.attributes(plan.partial_path))
+    end
+    shell.markLibraryRefresh = original_refresh
+    Trapper.dismissableRunInSubprocess = original_run
+end
+
+do
+    local validation = require("apps/bokopds/book_validation")
+    local path = download_dir .. "/format-check.part"
+    local function check(extension, data, expected)
+        if type(data) == "table" then
+            local writer = Archiver.Writer:new()
+            assert(writer:open(path, "zip"))
+            for name, body in pairs(data) do assert(writer:addFileFromMemory(name, body)) end
+            writer:close()
+        else
+            local handle = assert(io.open(path, "wb"))
+            assert(handle:write(data))
+            assert(handle:close())
+        end
+        local result = validation.validateFile(path, extension, lfs.attributes(path, "size"))
+        assert(result.ok == expected, extension .. ": " .. tostring(result.error))
+        os.remove(path)
+    end
+    local html = "<html><body>Book</body></html>"
+    local fb2 = "<FictionBook><body><section><p>Book</p></section></body></FictionBook>"
+    check(".html", html, true)
+    check(".html", "<html><body><script/></body></html>", false)
+    check(".fb2", fb2, true)
+    check(".fb2", html, false)
+    check(".txt", "Hello\nWorld", true)
+    check(".txt", "Binary\0data", false)
+    check(".fb2.zip", { ["book.fb2"] = fb2 }, true)
+    check(".html.zip", { ["book.html"] = html }, true)
+    check(".txt.zip", { ["book.txt"] = "Book" }, true)
+    check(".fb2.zip", { ["book.fb2"] = html }, false)
+    check(".txt.zip", { ["a.txt"] = "one", ["b.txt"] = "two" }, false)
+    check(".pdf", "%PDF-1.4\nxref\n0 1\n0000000000 65535 f \ntrailer\n<< /Size 1 >>\nstartxref\n9\n%%EOF\n", true)
+    check(".pdf", "%PDF-1.4\ntruncated", false)
+    local header = string.rep("\0", 60) .. "BOOKMOBI" .. string.rep("\0", 9) .. "\1\0\0\0\86"
+    check(".mobi", header .. string.rep("\0", 20) .. "MOBI\0\0\0\8", true)
+    check(".mobi", header, false)
+end
 
 print("reader-shell-service-test: ok")
