@@ -47,14 +47,30 @@ The complete guide also explains checksum verification and uninstalling:
 - Bookmark a catalog page and return to it later.
 - Choose preferred book languages.
 - Download one book or select several across pages.
+- Convert EPUB downloads to KEPUB (`.kepub.epub`) directly on the reader with
+  live progress updates.
 - Add completed downloads to the built-in library.
 - Use English and Russian keyboard layouts.
+
+Choose **Download as KEPUB** for on-device conversion. To keep memory use
+bounded, conversion supports up to 4,096 ZIP entries, 2 MiB per source chapter
+or XML package document, 8 MiB per resource or converted chapter, and 256 MiB
+for the download and expanded book. If conversion fails, choose **Download EPUB**
+to save the original book.
+
+BokOPDS reserves 64 MiB of free space for the reader when downloading books.
+During conversion, the original EPUB and the new KEPUB must both fit.
 
 Configure Wi-Fi in the standard Kobo interface before opening BokOPDS.
 Local HTTPS catalogs work without public internet access if the reader can
 reach the server and verify its certificate. Enter the username and password
 in their separate fields. Anyone with access to the reader's storage can read
 saved credentials.
+
+When you open a book's details, covers from the catalog load automatically.
+If the cover link or a redirect points to another server, BokOPDS asks before
+contacting it. Choose **Skip** to keep browsing without sharing your IP address
+and cover request with that server. **Load cover** applies only to this request.
 
 If a catalog or search takes 15 seconds, BokOPDS asks whether to keep waiting.
 Choose **Wait longer** within 15 seconds to keep the same request running.

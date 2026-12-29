@@ -12,6 +12,8 @@ The Lua application lives in
 
 - `shell.lua` draws the interface, handles navigation, and saves user settings.
 - `catalog_service.lua` reads OPDS feeds, covers, and download links.
+- `kepub_converter.lua` converts downloaded EPUB files into KEPUB on device
+  with progress reporting.
 - `secure_http.lua` handles HTTPS, authentication, redirects, and response
   limits.
 - `subprocess_guard.lua` stops network workers if the main app crashes.
@@ -55,7 +57,11 @@ does nothing.
   They are checked again after every redirect.
 - The included Mozilla certificate bundle validates server certificates, and
   BokOPDS also checks the requested host name.
-- Feed and cover responses have size limits.
+- Cover requests pause before contacting another origin, including after a
+  redirect. Approval resumes at that URL and preserves the redirect count.
+- Feed and cover responses have size limits. Book downloads count bytes as
+  they arrive and reserve 64 MiB on the destination filesystem. Conversion
+  checks free space again while the original EPUB is still on disk.
 - Downloads cannot escape the configured books directory.
 
 ## Saved data
@@ -67,8 +73,9 @@ Anyone who can read the device storage over USB can also read them.
 Deleting a catalog removes its bookmarks and feed cache. **Clear cache** removes
 saved feed and cover data.
 
-Downloads are first written to a `.part` file. A completed file is renamed into
-place in one step. Cancelled and abandoned partial downloads are cleaned up.
+Downloads are first written to a `.part` file. BokOPDS checks that the file
+closed successfully and is nonempty before renaming it into place. Cancelled
+and abandoned partial downloads are cleaned up.
 
 ## Release package
 

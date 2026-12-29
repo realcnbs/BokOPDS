@@ -20,7 +20,7 @@ printf '%s\n' '#!/bin/sh' > "${runtime}/tar"
 printf '%s\n' 'test USBMS data' > "${runtime}/data/KoboUSBMS.tar.gz"
 printf '%s\n' 'test CA' > "${runtime}/data/ca-bundle.crt"
 printf '%s\n' 'test copying' > "${runtime}/COPYING"
-for source in main shell catalog_service secure_http subprocess_guard opdsparser; do
+for source in main shell catalog_service kepub_converter secure_http subprocess_guard opdsparser; do
     printf '%s\n' 'return {}' > "${runtime}/frontend/apps/bokopds/${source}.lua"
 done
 chmod +x "${runtime}/luajit" "${runtime}/koreader.sh" "${runtime}/tar"
