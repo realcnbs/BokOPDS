@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.6.1 - 2026-12-29
+
+On **BokOPDS 0.6.0**, open **Settings → App updates → Check for updates**
+and choose **Download and install**. For a first install or an older version,
+check [device compatibility](https://github.com/realcnbs/BokOPDS/blob/v0.6.1/COMPATIBILITY.md)
+and follow the [USB guide](https://github.com/realcnbs/BokOPDS/blob/v0.6.1/docs/DEVICE_INSTALLATION.md).
+
+- Exiting right after a successful update now keeps the new version.
+  Recovery still works if the app fails to start.
+- TXT downloads now reject login pages served as HTML or XHTML.
+- The [USB rollback guide](https://github.com/realcnbs/BokOPDS/blob/v0.6.1/docs/DEVICE_INSTALLATION.md#usb-rollback)
+  explains how to restore an older version while keeping your settings.
+
 ## 0.6.0 - 2026-12-29
 
 **Install this release over USB.** Check [device compatibility](https://github.com/realcnbs/BokOPDS/blob/v0.6.0/COMPATIBILITY.md)
