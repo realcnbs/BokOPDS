@@ -557,7 +557,7 @@ end
 
 local MAX_FILENAME_BYTES = 180
 
-local function formatBytes(value)
+function CatalogService.formatBytes(value)
     local bytes = tonumber(value) or 0
     if bytes >= 1024 * 1024 * 1024 then
         return string.format("%.1f GB", bytes / (1024 * 1024 * 1024))
@@ -602,7 +602,7 @@ local function extensionFor(media_type, remote_url, convert_to_kepub)
     if media:find("text/plain", 1, true) then return ".txt" end
     local parsed = socket_url.parse(remote_url or "") or {}
     local path = util.urlDecode(parsed.path or ""):lower()
-    return path:match("(%.kepub%.epub)$") or path:match("(%.fb2%.zip)$") or
+    return path:match("(%.fb2%.zip)$") or
         path:match("(%.html%.zip)$") or path:match("(%.txt%.zip)$") or
         path:match("(%.[%w]+)$") or ".book"
 end
@@ -750,14 +750,12 @@ function CatalogService.downloadTask(acquisition, directory, username, password,
         auth_origin, progress_path)
     return function()
         local lfs = require("libs/libkoreader-lfs")
-        local util_child = require("util")
-        util_child.makePath(directory)
-        local convert = acquisition.convert_to_kepub and
-            CatalogService.isConvertibleEpub(acquisition) or false
-        local final_path = acquisition.destination_path or availablePath(directory, acquisition)
-        local partial_path = acquisition.partial_path or (final_path .. ".bokopds.part")
-        local convert_partial_path = convert and
-            (acquisition.convert_partial_path or (final_path .. ".convert.bokopds.part")) or nil
+        util.makePath(directory)
+        local planned = acquisition.destination_path and acquisition
+            or CatalogService.planDownload(acquisition, directory)
+        local final_path, partial_path = planned.destination_path, planned.partial_path
+        local convert_partial_path = planned.convert_partial_path
+        local converter = convert_partial_path and require("apps/bokopds/kepub_converter")
         os.remove(partial_path)
         if convert_partial_path then os.remove(convert_partial_path) end
 
@@ -766,7 +764,7 @@ function CatalogService.downloadTask(acquisition, directory, username, password,
         if progress_path then
             CatalogService.writeProgress(progress_path, "downloading",
                 expected_length and 0 or nil,
-                expected_length and ("0 B of " .. formatBytes(expected_length)) or "Starting download")
+                expected_length and ("0 B of " .. CatalogService.formatBytes(expected_length)) or "Starting download")
         end
 
         local response = SecureHttp.request({
@@ -777,14 +775,15 @@ function CatalogService.downloadTask(acquisition, directory, username, password,
             auth_origin = auth_origin or acquisition.href,
             block_timeout = 15,
             total_timeout = 300,
+            max_bytes = converter and converter.MAX_BYTES,
             on_progress = progress_path and function(bytes)
                 if expected_length then
                     local percent = math.min(99, math.floor(bytes * 100 / expected_length))
                     CatalogService.writeProgress(progress_path, "downloading", percent,
-                        formatBytes(bytes) .. " of " .. formatBytes(expected_length))
+                        CatalogService.formatBytes(bytes) .. " of " .. CatalogService.formatBytes(expected_length))
                 else
                     CatalogService.writeProgress(progress_path, "downloading", nil,
-                        formatBytes(bytes) .. " downloaded")
+                        CatalogService.formatBytes(bytes) .. " downloaded")
                 end
             end or nil,
         })
@@ -794,52 +793,36 @@ function CatalogService.downloadTask(acquisition, directory, username, password,
             return { ok = false, error = response.error }
         end
 
-        if convert then
-            local KepubConverter = require("apps/bokopds/kepub_converter")
-            local conv = KepubConverter.convertFile(partial_path, convert_partial_path,
-                function(info)
-                    if progress_path then
-                        CatalogService.writeProgress(progress_path,
-                            info.phase or "converting", info.percent, info.detail)
+        if converter then
+            local result = converter.convertFile(partial_path, convert_partial_path,
+                progress_path and function(info)
+                    if info.percent < 100 then
+                        CatalogService.writeProgress(progress_path, info.phase, info.percent, info.detail)
                     end
                 end)
             os.remove(partial_path)
-            if not conv or not conv.ok then
+            if not result.ok then
                 os.remove(convert_partial_path)
-                return {
-                    ok = false,
-                    error = "KEPUB conversion failed: " ..
-                        tostring(conv and conv.error or "unknown error"),
-                }
+                return { ok = false, error = "KEPUB conversion failed: " .. result.error }
             end
-            local size = lfs.attributes(convert_partial_path, "size") or 0
-            local renamed, rename_error = os.rename(convert_partial_path, final_path)
-            if not renamed then
-                os.remove(convert_partial_path)
-                return { ok = false, error = rename_error }
-            end
-            return {
-                ok = true,
-                path = final_path,
-                size = size,
-                headers = response.headers,
-                converted_kepub = true,
-            }
+            partial_path = convert_partial_path
         end
 
-        local size = lfs.attributes(partial_path, "size") or 0
+        local size = lfs.attributes(partial_path, "size")
+        if not size then
+            os.remove(partial_path)
+            return { ok = false, error = "Could not read downloaded file size" }
+        end
         local renamed, rename_error = os.rename(partial_path, final_path)
         if not renamed then
             os.remove(partial_path)
             return { ok = false, error = rename_error }
         end
-        return {
-            ok = true,
-            path = final_path,
-            size = size,
-            headers = response.headers,
-            converted_kepub = false,
-        }
+        if converter and progress_path then
+            CatalogService.writeProgress(progress_path, "finalizing", 100, "KEPUB saved (100%)")
+        end
+        return { ok = true, path = final_path, size = size, headers = response.headers,
+            converted_kepub = planned.convert_to_kepub }
     end
 end
 

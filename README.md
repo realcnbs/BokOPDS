@@ -52,6 +52,12 @@ The complete guide also explains checksum verification and uninstalling:
 - Add completed downloads to the built-in library.
 - Use English and Russian keyboard layouts.
 
+Choose **Download as KEPUB** for on-device conversion. To keep memory use
+bounded, conversion supports up to 4,096 ZIP entries, 2 MiB per source chapter
+or XML package document, 8 MiB per resource or converted chapter, and 256 MiB
+for the download and expanded book. If conversion fails, choose **Download EPUB**
+to save the original book.
+
 Configure Wi-Fi in the standard Kobo interface before opening BokOPDS.
 Local HTTPS catalogs work without public internet access if the reader can
 reach the server and verify its certificate. Enter the username and password

@@ -1,7 +1,14 @@
 local Archiver = require("ffi/archiver")
+local ffi = require("ffi")
+local lpeg = require("lpeg")
 local util = require("util")
+require("ffi/zlib_h")
+local zlib = ffi.loadlib("z", 1)
+local archive = ffi.loadlib("archive", "13")
 
-local KepubConverter = {}
+local MiB = 1024 * 1024
+local MAX_ENTRIES, MAX_ENTRY, MAX_XML = 4096, 8 * MiB, 2 * MiB
+local KepubConverter = { MAX_BYTES = 256 * MiB }
 
 local KOBO_STYLE_HACK =
     '<style type="text/css" class="kobostylehacks">' ..
@@ -38,839 +45,431 @@ local NON_INLINE_PARENTS = {
     head = true, frameset = true,
 }
 
--- Sentence-ending punctuation in ASCII and common UTF-8 forms.
-local SENTENCE_END_ASCII = {
-    ["."] = true, ["!"] = true, ["?"] = true,
-}
-local SENTENCE_END_UTF8 = {
-    "\226\128\166", -- …
-    "\227\128\130", -- 。
-    "\239\188\129", -- ！
-    "\239\188\159", -- ？
-}
-local CLOSING_CHARS_ASCII = {
-    ['"'] = true, ["'"] = true, [")"] = true, ["]"] = true,
-}
-local CLOSING_CHARS_UTF8 = {
-    "\226\128\157", -- ”
-    "\226\128\153", -- ’
-    "\194\187",     -- »
-}
+local P, S, Cp = lpeg.P, lpeg.S, lpeg.Cp
+local space = S(" \t\n\r\f")
+local ending = S(".!?") + P("…") + P("。") + P("！") + P("？")
+local closing = S("\"')]") + P("”") + P("’") + P("»")
+local boundary = ending * closing^0 * #space
+local sentence = (1 - boundary)^0 * boundary^-1 * Cp()
 
-local function matchPrefixList(text, pos, list)
-    for _, item in ipairs(list) do
-        if text:sub(pos, pos + #item - 1) == item then
-            return #item
+-- Keep markup verbatim, including quoted '>', comments and CDATA.
+local quoted = P('"') * (1 - P('"'))^0 * '"' + P("'") * (1 - P("'"))^0 * "'"
+local tag_end = (quoted + (1 - S([["'>]])))^0 * ">" * Cp()
+local delimiters = { ["<!--"] = "-->", ["<![CDATA["] = "]]>", ["<?"] = "?>" }
+
+local function markupEnd(xml, start)
+    for prefix, suffix in pairs(delimiters) do
+        if xml:sub(start, start + #prefix - 1) == prefix then
+            local _, last = xml:find(suffix, start + #prefix, true)
+            return assert(last, "unterminated XML markup")
         end
     end
-    return nil
-end
-
-local function isAsciiWhitespace(byte)
-    return byte == 32 or byte == 9 or byte == 10 or byte == 13 or byte == 12
-end
-
-local function splitSentences(text)
-    local segments = {}
-    local len = #text
-    local i = 1
-
-    while i <= len do
-        -- Leading whitespace emitted verbatim outside spans.
-        local ws_start = i
-        while i <= len and isAsciiWhitespace(text:byte(i)) do
+    if xml:sub(start, start + 1) == "<!" then
+        local i, depth = start + 2, 0
+        while i <= #xml do
+            local ch = xml:sub(i, i)
+            if ch == '"' or ch == "'" then
+                i = assert(xml:find(ch, i + 1, true), "unterminated XML declaration")
+            elseif ch == "[" then depth = depth + 1
+            elseif ch == "]" then depth = depth - 1
+            elseif ch == ">" and depth == 0 then return i end
             i = i + 1
         end
-        if i > ws_start then
-            table.insert(segments, { ws = true, text = text:sub(ws_start, i - 1) })
-        end
-        if i > len then break end
-
-        local seg_start = i
-        local seg_end = nil
-        local next_pos = nil
-
-        while i <= len do
-            local ch = text:sub(i, i)
-            if ch == "&" then
-                local entity_end = text:find(";", i + 1, true)
-                if entity_end and not text:sub(i + 1, entity_end - 1):find("[%s&<]") then
-                    i = entity_end + 1
-                else
-                    i = i + 1
-                end
-            else
-                local end_len = SENTENCE_END_ASCII[ch] and 1 or
-                    matchPrefixList(text, i, SENTENCE_END_UTF8)
-                if end_len then
-                    local j = i + end_len
-                    while j <= len do
-                        local cch = text:sub(j, j)
-                        local clen = CLOSING_CHARS_ASCII[cch] and 1 or
-                            matchPrefixList(text, j, CLOSING_CHARS_UTF8)
-                        if clen then
-                            j = j + clen
-                        else
-                            break
-                        end
-                    end
-                    if j <= len and isAsciiWhitespace(text:byte(j)) then
-                        seg_end = j - 1
-                        next_pos = j
-                        break
-                    else
-                        i = j
-                    end
-                else
-                    i = i + 1
-                end
-            end
-        end
-
-        if seg_end then
-            table.insert(segments, { ws = false, text = text:sub(seg_start, seg_end) })
-            i = next_pos
-        else
-            -- Last run: separate any trailing whitespace so it stays verbatim.
-            local tail = len
-            while tail >= seg_start and isAsciiWhitespace(text:byte(tail)) do
-                tail = tail - 1
-            end
-            if tail >= seg_start then
-                table.insert(segments, { ws = false, text = text:sub(seg_start, tail) })
-            end
-            if tail < len then
-                table.insert(segments, { ws = true, text = text:sub(tail + 1, len) })
-            end
-            break
-        end
+        error("unterminated XML declaration")
     end
-
-    return segments
+    return assert(tag_end:match(xml, start + 1), "unterminated XML tag") - 1
 end
 
-local function localTagName(raw_name)
-    local lower = raw_name:lower()
-    local colon = lower:find(":", 1, true)
-    return colon and lower:sub(colon + 1) or lower
-end
-
-local function findTagEnd(content, start_pos)
-    local len = #content
-    local i = start_pos + 1
-    local quote = nil
-    while i <= len do
-        local ch = content:sub(i, i)
-        if quote then
-            if ch == quote then quote = nil end
-        elseif ch == '"' or ch == "'" then
-            quote = ch
-        elseif ch == ">" then
-            return i
-        end
-        i = i + 1
+local function attribute(tag, wanted)
+    for name, _, value, pos in tag:gmatch([[%s([%w_.:-]+)%s*=%s*(["'])(.-)()%2]]) do
+        if name == wanted then return util.htmlEntitiesToUtf8(value), pos end
     end
-    return nil
-end
-
-local function findDoctypeEnd(content, start_pos)
-    local len = #content
-    local i = start_pos + 2
-    local quote = nil
-    local bracket_depth = 0
-    while i <= len do
-        local ch = content:sub(i, i)
-        if quote then
-            if ch == quote then quote = nil end
-        elseif ch == '"' or ch == "'" then
-            quote = ch
-        elseif ch == "[" then
-            bracket_depth = bracket_depth + 1
-        elseif ch == "]" and bracket_depth > 0 then
-            bracket_depth = bracket_depth - 1
-        elseif ch == ">" and bracket_depth == 0 then
-            return i
-        end
-        i = i + 1
-    end
-    return nil
-end
-
-local function getAttrValue(tag, attr_name)
-    local target = attr_name:lower()
-    local i = 2
-    local len = #tag
-    -- Skip tag name.
-    while i <= len and not isAsciiWhitespace(tag:byte(i)) and
-            tag:sub(i, i) ~= ">" and tag:sub(i, i) ~= "/" do
-        i = i + 1
-    end
-    while i <= len do
-        while i <= len and (isAsciiWhitespace(tag:byte(i)) or
-                tag:sub(i, i) == "/" or tag:sub(i, i) == ">") do
-            i = i + 1
-        end
-        if i > len then break end
-        local name_start = i
-        while i <= len and not isAsciiWhitespace(tag:byte(i)) and
-                tag:sub(i, i) ~= "=" and tag:sub(i, i) ~= ">" and
-                tag:sub(i, i) ~= "/" do
-            i = i + 1
-        end
-        local name = tag:sub(name_start, i - 1):lower()
-        while i <= len and isAsciiWhitespace(tag:byte(i)) do i = i + 1 end
-        local value = nil
-        if i <= len and tag:sub(i, i) == "=" then
-            i = i + 1
-            while i <= len and isAsciiWhitespace(tag:byte(i)) do i = i + 1 end
-            local q = tag:sub(i, i)
-            if q == '"' or q == "'" then
-                local close_q = tag:find(q, i + 1, true)
-                if not close_q then break end
-                value = tag:sub(i + 1, close_q - 1)
-                i = close_q + 1
-            else
-                local v_start = i
-                while i <= len and not isAsciiWhitespace(tag:byte(i)) and
-                        tag:sub(i, i) ~= ">" do
-                    i = i + 1
-                end
-                value = tag:sub(v_start, i - 1)
-            end
-        end
-        if name == target then return value end
-    end
-    return nil
 end
 
 local function hasToken(value, token)
-    if not value then return false end
-    for word in value:gmatch("%S+") do
+    for word in (value or ""):gmatch("%S+") do
         if word == token then return true end
     end
     return false
 end
 
-local function isSelfClosingTag(tag)
-    return tag:match("/%s*>$") ~= nil
-end
-
-local function expandSelfClosingTag(tag, raw_name)
-    local open = tag:gsub("/%s*>$", ">")
-    return open .. "</" .. raw_name .. ">"
-end
-
-function KepubConverter.transformXhtml(content)
-    if type(content) ~= "string" or content == "" then return content end
-    if content:find('class="koboSpan"', 1, true) or
-            content:find("class='koboSpan'", 1, true) or
-            content:find('id="book-columns"', 1, true) or
-            content:find("id='book-columns'", 1, true) then
-        return content
-    end
-
-    local has_style_hack = content:find("kobostylehacks", 1, true) ~= nil
-    local out = {}
-    local len = #content
-    local pos = 1
-    local in_body = false
-    local body_wrapped = false
-    local tag_stack = {}
-    local skip_depth = 0
-    local svg_math_depth = 0
-    local paragraph = 0
-    local segment = 0
-
-    local function currentParent()
-        local frame = tag_stack[#tag_stack]
-        return frame and frame.name or nil
-    end
-
-    local function emitText(text)
-        if text == "" then return end
-        if not in_body or skip_depth > 0 then
-            table.insert(out, text)
-            return
+-- The same scanner checks nesting for the container, package and chapter documents.
+local function scanXml(xml, root, visit, text, html)
+    assert(#xml <= MAX_XML and not xml:find("\0", 1, true), "unsupported XML size or encoding")
+    local stack, pos, seen = {}, 1, false
+    while pos <= #xml do
+        local start = xml:find("<", pos, true) or #xml + 1
+        if start > pos then
+            local data = xml:sub(pos, start - 1)
+            if #stack == 0 then
+                assert(data:gsub("^\239\187\191", ""):match("^%s*$"), "text outside XML root")
+            elseif text then text(data, stack[#stack].name) end
         end
-        local parent = currentParent()
-        if parent and NON_INLINE_PARENTS[parent] then
-            table.insert(out, text)
-            return
-        end
-        if text:match("^%s*$") then
-            table.insert(out, text)
-            return
-        end
-        if paragraph == 0 then paragraph = 1 end
-        local parts = splitSentences(text)
-        for _, part in ipairs(parts) do
-            if part.ws then
-                table.insert(out, part.text)
-            else
-                segment = segment + 1
-                table.insert(out, string.format(
-                    '<span class="koboSpan" id="kobo.%d.%d">%s</span>',
-                    paragraph, segment, part.text))
-            end
-        end
-    end
-
-    while pos <= len do
-        local lt = content:find("<", pos, true)
-        if not lt then
-            emitText(content:sub(pos))
-            break
-        end
-        if lt > pos then
-            emitText(content:sub(pos, lt - 1))
-        end
-
-        if content:sub(lt, lt + 3) == "<!--" then
-            local close = content:find("-->", lt + 4, true)
-            if not close then
-                table.insert(out, content:sub(lt))
-                break
-            end
-            table.insert(out, content:sub(lt, close + 2))
-            pos = close + 3
-        elseif content:sub(lt, lt + 8) == "<![CDATA[" then
-            local close = content:find("]]>", lt + 9, true)
-            if not close then
-                table.insert(out, content:sub(lt))
-                break
-            end
-            table.insert(out, content:sub(lt, close + 2))
-            pos = close + 3
-        elseif content:sub(lt, lt + 1) == "<?" then
-            local close = content:find("?>", lt + 2, true)
-            if not close then
-                table.insert(out, content:sub(lt))
-                break
-            end
-            table.insert(out, content:sub(lt, close + 1))
-            pos = close + 2
-        elseif content:sub(lt, lt + 1) == "<!" then
-            local close = findDoctypeEnd(content, lt)
-            if not close then
-                table.insert(out, content:sub(lt))
-                break
-            end
-            table.insert(out, content:sub(lt, close))
-            pos = close + 1
+        if start > #xml then break end
+        local last = markupEnd(xml, start)
+        local tag = xml:sub(start, last)
+        pos = last + 1
+        if tag:match("^<[!?]") then
+            if text then text(tag) end
         else
-            local close = findTagEnd(content, lt)
-            if not close then
-                table.insert(out, content:sub(lt))
-                break
+            local slash, raw = tag:match("^<(/?)([%a_][%w_.:-]*)")
+            assert(raw and #raw <= 256, "invalid XML tag")
+            local name = raw:match("[^:]+$"):lower()
+            local closing_tag = slash == "/"
+            local empty = tag:sub(-2) == "/>"
+            if html and VOID_TAGS[name] and not closing_tag then
+                empty = not xml:find("^%s*</" .. name .. "%s*>", pos)
             end
-            local tag = content:sub(lt, close)
-            pos = close + 1
-
-            local closing_name = tag:match("^<%s*/%s*([%a_][%w_%-.:]*)")
-            if closing_name then
-                local name = localTagName(closing_name)
-                if name == "head" and not has_style_hack then
-                    table.insert(out, KOBO_STYLE_HACK)
-                    has_style_hack = true
-                end
-                if name == "body" and in_body then
-                    if body_wrapped then
-                        table.insert(out, "</div></div>")
-                        body_wrapped = false
-                    end
-                    in_body = false
-                end
-                table.insert(out, tag)
-                -- Unwind tag stack if this tag matches an open frame.
-                local match_index
-                for idx = #tag_stack, 1, -1 do
-                    if tag_stack[idx].name == name then
-                        match_index = idx
-                        break
-                    end
-                end
-                if match_index then
-                    for idx = #tag_stack, match_index, -1 do
-                        local frame = table.remove(tag_stack, idx)
-                        if frame.skip then skip_depth = skip_depth - 1 end
-                        if frame.svg_math then svg_math_depth = svg_math_depth - 1 end
-                    end
-                end
-            else
-                local raw_name = tag:match("^<%s*([%a_][%w_%-.:]*)")
-                if not raw_name then
-                    table.insert(out, tag)
-                else
-                    local name = localTagName(raw_name)
-                    local self_closing = isSelfClosingTag(tag)
-                    local is_void = VOID_TAGS[name] == true
-
-                    if name == "body" then
-                        table.insert(out, tag)
-                        if not self_closing then
-                            in_body = true
-                            body_wrapped = true
-                            table.insert(out, '<div id="book-columns"><div id="book-inner">')
-                        end
-                    elseif name == "img" and in_body and skip_depth == 0 then
-                        local parent = currentParent()
-                        if parent and NON_INLINE_PARENTS[parent] then
-                            table.insert(out, tag)
-                        else
-                            paragraph = paragraph + 1
-                            segment = 1
-                            table.insert(out, string.format(
-                                '<span class="koboSpan" id="kobo.%d.1">%s</span>',
-                                paragraph, tag))
-                        end
-                    else
-                        if in_body and skip_depth == 0 and BLOCK_TAGS[name] then
-                            paragraph = paragraph + 1
-                            segment = 0
-                        end
-                        if in_body and self_closing and not is_void and
-                                svg_math_depth == 0 then
-                            table.insert(out, expandSelfClosingTag(tag, raw_name))
-                        else
-                            table.insert(out, tag)
-                        end
-                        if not self_closing and not is_void then
-                            local is_svg_math = (name == "svg" or name == "math")
-                            local is_skip = SKIP_TAGS[name] == true or
-                                hasToken(getAttrValue(tag, "class"), "koboSpan")
-                            table.insert(tag_stack, {
-                                name = name,
-                                skip = is_skip,
-                                svg_math = is_svg_math,
-                            })
-                            if is_skip then skip_depth = skip_depth + 1 end
-                            if is_svg_math then svg_math_depth = svg_math_depth + 1 end
-                        end
-                    end
-                end
+            if closing_tag then
+                assert(#stack > 0 and table.remove(stack).raw == raw, "mismatched closing tag " .. raw)
+            elseif #stack == 0 then
+                assert(not seen and name == root, "invalid XML root, expected " .. root)
+                seen = true
+            end
+            local parent = stack[#stack]
+            visit(name, tag, closing_tag, empty, parent and parent.name, start, raw)
+            if not closing_tag and not empty then
+                assert(#stack < 256, "XML nesting too deep")
+                stack[#stack + 1] = { raw = raw, name = name }
             end
         end
     end
-
-    if body_wrapped then
-        table.insert(out, "</div></div>")
-    end
-    return table.concat(out)
+    assert(seen and #stack == 0, "incomplete " .. root .. " document")
 end
 
-local function escapeLuaPattern(text)
-    return (text:gsub("([%^%$%(%)%%%.%[%]%*%+%-%?])", "%%%1"))
+function KepubConverter.transformXhtml(content, html)
+    local out, size, paragraph, segment = {}, 0, 0, 0
+    local in_body, seen_body, skip = false, false, 0
+    local styled = content:find("kobostylehacks", 1, true)
+    local converted = content:find([[class="koboSpan"]], 1, true) or
+        content:find("class='koboSpan'", 1, true) or content:find([[id="book-columns"]], 1, true) or
+        content:find("id='book-columns'", 1, true)
+
+    local function emit(value)
+        size = size + #value
+        assert(size <= MAX_ENTRY and #out < 250000, "converted chapter too large")
+        out[#out + 1] = value
+    end
+
+    local function span()
+        paragraph = math.max(1, paragraph)
+        segment = segment + 1
+        return string.format('<span class="koboSpan" id="kobo.%d.%d">', paragraph, segment)
+    end
+
+    local function emitText(value, parent)
+        if converted then return end
+        if not parent or not in_body or skip > 0 or NON_INLINE_PARENTS[parent] then
+            return emit(value)
+        end
+        local i = 1
+        while i <= #value do
+            local first = value:find("%S", i) or #value + 1
+            if first > i then emit(value:sub(i, first - 1)) end
+            if first > #value then break end
+            i = sentence:match(value, first)
+            local last = i - 1
+            while last >= first and value:sub(last, last):match("%s") do last = last - 1 end
+            emit(span() .. value:sub(first, last) .. "</span>")
+            if last < i - 1 then emit(value:sub(last + 1, i - 1)) end
+        end
+    end
+
+    scanXml(content, "html", function(name, tag, closing_tag, empty, parent, _, raw)
+        if name == "body" and parent == "html" then
+            seen_body = true
+            in_body = not closing_tag and not empty
+            if converted then return end
+            if closing_tag then emit("</div></div>") end
+            emit(tag)
+            if in_body then emit('<div id="book-columns"><div id="book-inner">') end
+            return
+        end
+        if converted then return end
+        if closing_tag and name == "head" and not styled then
+            emit(KOBO_STYLE_HACK)
+        end
+        if SKIP_TAGS[name] and not empty then skip = skip + (closing_tag and -1 or 1) end
+        if in_body and skip == 0 then
+            if name == "img" and not NON_INLINE_PARENTS[parent] then
+                if not closing_tag then
+                    paragraph, segment = paragraph + 1, 0
+                    emit(span())
+                end
+                emit(tag)
+                if closing_tag or empty then emit("</span>") end
+                return
+            end
+            if not closing_tag and BLOCK_TAGS[name] then paragraph, segment = paragraph + 1, 0 end
+            if empty and not VOID_TAGS[name] then tag = tag:sub(1, -3) .. "></" .. raw .. ">" end
+        end
+        emit(tag)
+    end, emitText, html)
+    assert(seen_body, "missing XHTML body")
+    return converted and content or table.concat(out)
+end
+
+local function packagePath(container)
+    local path
+    scanXml(container, "container", function(name, tag, closing_tag, _, parent)
+        if not closing_tag and name == "rootfile" and parent == "rootfiles" and not path then
+            path = attribute(tag, "full-path")
+        end
+    end)
+    return assert(path, "missing EPUB rootfile")
 end
 
 function KepubConverter.transformOpf(content)
-    if type(content) ~= "string" or content == "" then return content end
-
-    -- Check if any manifest <item> already declares properties="... cover-image ...".
-    local pos = 1
-    while true do
-        local start_i = content:find("<", pos, true)
-        if not start_i then break end
-        if content:sub(start_i, start_i + 3) == "<!--" then
-            local close = content:find("-->", start_i + 4, true)
-            if not close then break end
-            pos = close + 3
-        else
-            local end_i = findTagEnd(content, start_i)
-            if not end_i then break end
-            local tag = content:sub(start_i, end_i)
-            local raw_name = tag:match("^<%s*([%a_][%w_%-.:]*)")
-            if raw_name and localTagName(raw_name) == "item" then
-                if hasToken(getAttrValue(tag, "properties"), "cover-image") then
-                    return content
-                end
-            end
-            pos = end_i + 1
+    local manifest, spine, count = {}, {}, 0
+    local cover, fallback, has_cover
+    scanXml(content, "package", function(name, tag, closing_tag, _, parent, start)
+        if closing_tag then return end
+        if name == "meta" and parent == "metadata" and attribute(tag, "name") == "cover" then
+            cover = attribute(tag, "content")
+        elseif name == "item" and parent == "manifest" then
+            count = count + 1
+            assert(count <= MAX_ENTRIES, "too many EPUB items")
+            local id = attribute(tag, "id")
+            assert(id and id ~= "" and not manifest[id], "missing or duplicate manifest id")
+            local media = (attribute(tag, "media-type") or ""):lower()
+            local props, pos = attribute(tag, "properties")
+            if hasToken(props, "cover-image") then has_cover = true end
+            if id:lower() == "cover" and media:match("^image/") then fallback = id end
+            local href = attribute(tag, "href")
+            assert(href and href ~= "" and media ~= "", "missing manifest href or media type")
+            manifest[id] = { href = href, media = media,
+                insert_at = start - 1 + (pos or tag:find("/?>$")), props = props }
+        elseif name == "itemref" and parent == "spine" then
+            assert(#spine < MAX_ENTRIES, "too many EPUB spine entries")
+            spine[#spine + 1] = assert(attribute(tag, "idref"), "missing spine idref")
         end
+    end)
+    local item = manifest[cover or fallback]
+    if item and not has_cover and item.media:match("^image/") then
+        local addition = ' properties="cover-image"'
+        if item.props then addition = item.props == "" and "cover-image" or " cover-image" end
+        content = content:sub(1, item.insert_at - 1) .. addition .. content:sub(item.insert_at)
     end
-
-    -- Locate cover item id from <meta name="cover" content="ID"/>.
-    local cover_id = nil
-    local fallback_cover_id = nil
-    pos = 1
-    while true do
-        local start_i = content:find("<", pos, true)
-        if not start_i then break end
-        if content:sub(start_i, start_i + 3) == "<!--" then
-            local close = content:find("-->", start_i + 4, true)
-            if not close then break end
-            pos = close + 3
-        else
-            local end_i = findTagEnd(content, start_i)
-            if not end_i then break end
-            local tag = content:sub(start_i, end_i)
-            local raw_name = tag:match("^<%s*([%a_][%w_%-.:]*)")
-            if raw_name then
-                local name = localTagName(raw_name)
-                if name == "meta" and not cover_id then
-                    local meta_name = getAttrValue(tag, "name")
-                    if meta_name and meta_name:lower() == "cover" then
-                        local meta_content = getAttrValue(tag, "content")
-                        if meta_content and meta_content ~= "" then
-                            cover_id = meta_content
-                        end
-                    end
-                elseif name == "item" and not fallback_cover_id then
-                    local item_id = getAttrValue(tag, "id")
-                    local media_type = (getAttrValue(tag, "media-type") or ""):lower()
-                    if item_id and item_id:lower() == "cover" and
-                            media_type:match("^image/") then
-                        fallback_cover_id = item_id
-                    end
-                end
-            end
-            pos = end_i + 1
-        end
-    end
-
-    local target_id = cover_id or fallback_cover_id
-    if not target_id then return content end
-
-    -- Add cover-image property to the matching <item> tag.
-    pos = 1
-    while true do
-        local start_i = content:find("<", pos, true)
-        if not start_i then break end
-        if content:sub(start_i, start_i + 3) == "<!--" then
-            local close = content:find("-->", start_i + 4, true)
-            if not close then break end
-            pos = close + 3
-        else
-            local end_i = findTagEnd(content, start_i)
-            if not end_i then break end
-            local tag = content:sub(start_i, end_i)
-            local raw_name = tag:match("^<%s*([%a_][%w_%-.:]*)")
-            if raw_name and localTagName(raw_name) == "item" and
-                    getAttrValue(tag, "id") == target_id then
-                local updated_tag
-                local props = getAttrValue(tag, "properties")
-                if props ~= nil then
-                    local new_props = props == "" and "cover-image" or
-                        (props .. " cover-image")
-                    local pattern_dq = '(properties%s*=%s*")' ..
-                        escapeLuaPattern(props) .. '"'
-                    local pattern_sq = "(properties%s*=%s*')" ..
-                        escapeLuaPattern(props) .. "'"
-                    local replaced, count = tag:gsub(pattern_dq, function(prefix)
-                        return prefix .. new_props .. '"'
-                    end, 1)
-                    if count == 0 then
-                        replaced = tag:gsub(pattern_sq, function(prefix)
-                            return prefix .. new_props .. "'"
-                        end, 1)
-                    end
-                    updated_tag = replaced
-                else
-                    if tag:match("/%s*>$") then
-                        updated_tag = tag:gsub("%s*/%s*>$",
-                            ' properties="cover-image" />', 1)
-                    else
-                        updated_tag = tag:gsub("%s*>$",
-                            ' properties="cover-image">', 1)
-                    end
-                end
-                return content:sub(1, start_i - 1) .. updated_tag ..
-                    content:sub(end_i + 1)
-            end
-            pos = end_i + 1
-        end
-    end
-
-    return content
+    return content, manifest, spine
 end
 
-local function isSafeArchivePath(path)
-    if type(path) ~= "string" or path == "" then return false end
-    if path:find("\0", 1, true) then return false end
-    if path:sub(1, 1) == "/" then return false end
-    if path:find("\\", 1, true) then return false end
-    for segment in path:gmatch("[^/]+") do
-        if segment == ".." then return false end
-    end
-    return true
+local function safePath(path)
+    return path ~= "" and not path:find("\0", 1, true) and not path:find("\\", 1, true)
+        and path:sub(1, 1) ~= "/" and not path:find("//", 1, true)
+        and not ("/" .. path .. "/"):find("/%.%.?/")
 end
 
-local function normalizeRelativePath(base_dir, href)
-    if not href or href == "" then return nil end
-    local clean = href:gsub("#.*$", ""):gsub("%?.*$", "")
-    if clean == "" then return nil end
-    clean = util.urlDecode(clean)
-    local combined
-    if base_dir and base_dir ~= "" and clean:sub(1, 1) ~= "/" then
-        combined = base_dir .. "/" .. clean
-    else
-        combined = clean
-    end
+-- Only manifest hrefs are URLs. Container paths and ZIP entry names are literal.
+local function resolveHref(base, href)
+    assert(href and href ~= "" and not href:match("^%a[%w+.-]*:"), "invalid local EPUB link")
+    assert(#href <= 4096, "EPUB link too long")
+    local path = util.urlDecode(href:match("^[^?#]*"))
+    assert(path ~= "" and path:sub(1, 1) ~= "/", "invalid EPUB path")
     local parts = {}
-    for segment in combined:gmatch("[^/]+") do
-        if segment == "." or segment == "" then
-            -- skip
-        elseif segment == ".." then
-            if #parts == 0 then return nil end
+    for part in (base .. path):gmatch("[^/]+") do
+        if part == ".." then
+            assert(#parts > 0, "unsafe path in EPUB link")
             table.remove(parts)
-        else
-            table.insert(parts, segment)
+        elseif part ~= "." then
+            parts[#parts + 1] = part
         end
     end
-    if #parts == 0 then return nil end
     return table.concat(parts, "/")
 end
 
-local function dirOf(path)
-    return (path:match("^(.*)/[^/]+$") or "")
-end
-
-local function parseContainerOpfPath(container_xml)
-    if type(container_xml) ~= "string" then return nil end
-    local pos = 1
-    while true do
-        local start_i = container_xml:find("<", pos, true)
-        if not start_i then break end
-        if container_xml:sub(start_i, start_i + 3) == "<!--" then
-            local close = container_xml:find("-->", start_i + 4, true)
-            if not close then break end
-            pos = close + 3
-        else
-            local end_i = findTagEnd(container_xml, start_i)
-            if not end_i then break end
-            local tag = container_xml:sub(start_i, end_i)
-            local raw_name = tag:match("^<%s*([%a_][%w_%-.:]*)")
-            if raw_name and localTagName(raw_name) == "rootfile" then
-                local full_path = getAttrValue(tag, "full-path")
-                if full_path and full_path ~= "" then
-                    return normalizeRelativePath("", full_path)
-                end
-            end
-            pos = end_i + 1
+local function chapterPaths(opf_path, manifest, spine, files)
+    local base = opf_path:match("^.*/") or ""
+    local chapters, count = {}, 0
+    for _, item in pairs(manifest) do
+        local chapter = item.media == "application/xhtml+xml" or item.media == "text/html"
+        if chapter or not item.href:match("^%a[%w+.-]*:") then
+            item.path = resolveHref(base, item.href)
+            assert(files[item.path], "missing EPUB file: " .. item.path)
+        end
+        if chapter then
+            local path, size = item.path, files[item.path]
+            assert(size > 0 and size <= MAX_XML, "invalid chapter size: " .. path)
+            if not chapters[path] then count = count + 1 end
+            chapters[path] = item.media
         end
     end
-    return nil
+    assert(#spine > 0, "missing EPUB reading order")
+    local readable = false
+    for _, id in ipairs(spine) do
+        local item = assert(manifest[id], "unknown spine item: " .. id)
+        assert((files[item.path] or 0) > 0, "missing spine file: " .. id)
+        if chapters[item.path] then readable = true end
+    end
+    assert(readable, "no XHTML chapters in EPUB reading order")
+    return chapters, count
 end
 
-local function parseOpfXhtmlPaths(opf_content, opf_path)
-    local xhtml_paths = {}
-    local base_dir = dirOf(opf_path or "")
+local MIMETYPE = "application/epub+zip"
+local CONTAINER = "META-INF/container.xml"
+
+-- Check the directory before libarchive builds an in-memory index. Its streaming
+-- fallback can otherwise accept a truncated ZIP without a directory.
+local function zipCount(path)
+    local file = assert(io.open(path, "rb"))
+    local size = file:seek("end")
+    local offset = size and math.max(0, size - 65535 - 22)
+    local tail = offset and file:seek("set", offset) and file:read("*a")
+    file:close()
+    assert(tail and size <= KepubConverter.MAX_BYTES, "cannot read ZIP or file too large")
+    local function u16(pos)
+        local lo, hi = tail:byte(pos, pos + 1)
+        return lo + hi * 256
+    end
+    local function u32(pos) return u16(pos) + u16(pos + 2) * 65536 end
     local pos = 1
     while true do
-        local start_i = opf_content:find("<", pos, true)
-        if not start_i then break end
-        if opf_content:sub(start_i, start_i + 3) == "<!--" then
-            local close = opf_content:find("-->", start_i + 4, true)
-            if not close then break end
-            pos = close + 3
-        else
-            local end_i = findTagEnd(opf_content, start_i)
-            if not end_i then break end
-            local tag = opf_content:sub(start_i, end_i)
-            local raw_name = tag:match("^<%s*([%a_][%w_%-.:]*)")
-            if raw_name and localTagName(raw_name) == "item" then
-                local media_type = (getAttrValue(tag, "media-type") or ""):lower()
-                if media_type == "application/xhtml+xml" or media_type == "text/html" then
-                    local href = getAttrValue(tag, "href")
-                    local resolved = normalizeRelativePath(base_dir, href)
-                    if resolved then xhtml_paths[resolved] = true end
-                end
-            end
-            pos = end_i + 1
+        pos = assert(tail:find("PK\5\6", pos, true), "missing ZIP directory")
+        assert(pos + 21 <= #tail, "truncated ZIP directory")
+        if pos + 21 + u16(pos + 20) == #tail then break end
+        pos = pos + 1
+    end
+    local count, bytes = u16(pos + 10), u32(pos + 12)
+    assert(count <= MAX_ENTRIES and bytes <= 4 * MiB, "ZIP directory too large")
+    assert(u32(pos + 16) + bytes == offset + pos - 1, "invalid ZIP directory")
+    return count
+end
+
+local function indexBook(reader, path)
+    local count = zipCount(path)
+    assert(reader:open(path), "could not open EPUB")
+    local files, total, entries = {}, 0, 0
+    for entry in reader:iterate() do
+        local name, size = entry.path, tonumber(entry.size)
+        assert(entry.index <= count and #name <= 1024, "invalid ZIP index or filename")
+        assert(safePath(name), "EPUB contains unsafe path: " .. name)
+        assert(entry.mode == "file" or entry.mode == "directory", "unsupported ZIP entry")
+        if entry.mode == "file" then
+            assert(not files[name], "duplicate ZIP entry: " .. name)
+            assert(size >= 0 and size <= MAX_ENTRY, "invalid or oversized ZIP entry: " .. name)
+            total = total + size
+            assert(total <= KepubConverter.MAX_BYTES, "expanded EPUB too large")
+            files[name] = size
+            entries = entries + 1
         end
     end
-    return xhtml_paths
+    assert(not reader.err and reader.size == count, reader.err or "incomplete ZIP directory")
+    assert(files.mimetype == #MIMETYPE, "invalid EPUB mimetype")
+    return files, entries - 1
 end
 
-local function isXhtmlExtension(path)
-    local lower = path:lower()
-    return lower:match("%.xhtml$") ~= nil or
-        lower:match("%.html$") ~= nil or
-        lower:match("%.htm$") ~= nil
+local function readEntry(reader, path, limit)
+    local entry = assert(reader:seek(path), "missing EPUB file: " .. path)
+    local size = tonumber(entry.size)
+    assert(entry.mode == "file" and size >= 0 and size <= limit, "invalid file size: " .. path)
+    -- Request one extra byte to force end-of-entry and CRC checks.
+    local buffer = ffi.new("uint8_t[?]", size + 1)
+    assert(archive.archive_read_data(reader.archive, buffer, size + 1) == size,
+        "could not read EPUB file: " .. path)
+    return ffi.string(buffer, size)
 end
 
-local function readEntryData(reader, entry)
-    local size = tonumber(entry.size) or 0
-    if size == 0 then return "" end
-    local data = reader:extractToMemory(entry.path)
-    if data == nil then
-        error("could not read archive entry: " .. tostring(entry.path))
+local function le16(n)
+    return string.char(n % 256, math.floor(n / 256) % 256)
+end
+
+local function le32(n)
+    return le16(n) .. le16(math.floor(n / 65536))
+end
+
+-- The bundled archive writer adds timestamp fields to mimetype and drops
+-- close errors. Write standard ZIP32 headers and let zlib handle compression.
+local function writeEntry(file, directory, name, data)
+    local crc = tonumber(zlib.crc32(0, data, #data))
+    local method, payload = 0, data
+    if name ~= "mimetype" and #data > 0 then
+        local capacity = zlib.compressBound(#data)
+        local length = ffi.new("unsigned long[1]", capacity)
+        local buffer = ffi.new("uint8_t[?]", capacity)
+        assert(zlib.compress2(buffer, length, data, #data, 3) == 0, "ZIP compression failed")
+        -- ZIP stores raw deflate without the two-byte zlib header or four-byte checksum.
+        local compressed = tonumber(length[0]) - 6
+        if compressed < #data then
+            method, payload = 8, ffi.string(buffer + 2, compressed)
+        end
     end
-    return data
+    local offset = assert(file:seek())
+    -- Version 2.0, UTF-8 names, 1980-01-01, no extra fields.
+    local header = le16(20) .. le16(2048) .. le16(method) .. le16(0) .. le16(33)
+        .. le32(crc) .. le32(#payload) .. le32(#data) .. le16(#name) .. le16(0)
+    assert(file:write("PK\3\4", header, name, payload))
+    directory[#directory + 1] = "PK\1\2" .. le16(20) .. header .. string.rep("\0", 10)
+        .. le32(offset) .. name
+end
+
+local function finishZip(file, directory)
+    local offset = assert(file:seek())
+    local records = table.concat(directory)
+    local count = le16(#directory)
+    assert(file:write(records, "PK\5\6", le32(0), count, count, le32(#records), le32(offset), le16(0)))
+    assert(file:flush())
+    assert(file:close())
 end
 
 function KepubConverter.convertFile(input_path, output_path, progress_callback)
     local function report(phase, percent, detail)
         if progress_callback then
-            pcall(progress_callback, {
-                phase = phase,
-                percent = percent,
-                detail = detail,
-            })
+            pcall(progress_callback, { phase = phase, percent = percent, detail = detail })
         end
     end
 
-    local reader = nil
-    local writer = nil
-
+    local reader = Archiver.Reader:new()
+    local output
     local ok, result = pcall(function()
         report("reading", 0, "Reading EPUB structure")
+        local files, entries = indexBook(reader, input_path)
+        assert(readEntry(reader, "mimetype", #MIMETYPE) == MIMETYPE, "invalid EPUB mimetype")
+        local opf_path = packagePath(readEntry(reader, CONTAINER, MAX_XML))
+        local opf, manifest, spine = KepubConverter.transformOpf(readEntry(reader, opf_path, MAX_XML))
+        local chapters, total = chapterPaths(opf_path, manifest, spine, files)
 
-        reader = Archiver.Reader:new()
-        if not reader:open(input_path) then
-            error("could not open EPUB archive")
-        end
-
-        local total_entries = 0
-        local container_xml = nil
-        local opf_contents = {}
-        local first_opf_path = nil
-        local xhtml_fallback = {}
-        local seen_pass1 = {}
-
+        assert(input_path ~= output_path, "input and output must differ")
+        output = assert(io.open(output_path, "wb"))
+        local directory = {}
+        writeEntry(output, directory, "mimetype", MIMETYPE)
+        local collected_at = 0
+        local done, converted, expanded = 0, 0, #MIMETYPE
         for entry in reader:iterate() do
-            if not isSafeArchivePath(entry.path) then
-                error("EPUB contains unsafe path: " .. tostring(entry.path))
-            end
-            if entry.mode == "file" and not seen_pass1[entry.path] then
-                seen_pass1[entry.path] = true
-                local norm_path = normalizeRelativePath("", entry.path) or entry.path
-                local lower = norm_path:lower()
-                if lower ~= "mimetype" then
-                    total_entries = total_entries + 1
-                    if lower == "meta-inf/container.xml" then
-                        container_xml = readEntryData(reader, entry)
-                    elseif lower:match("%.opf$") then
-                        opf_contents[norm_path] = readEntryData(reader, entry)
-                        if not first_opf_path then first_opf_path = norm_path end
-                    elseif isXhtmlExtension(lower) then
-                        xhtml_fallback[norm_path] = true
-                    end
+            local name = entry.path
+            if entry.mode == "file" and name ~= "mimetype" then
+                local data = name == opf_path and opf or readEntry(reader, name, MAX_ENTRY)
+                if chapters[name] then
+                    data = KepubConverter.transformXhtml(data, chapters[name] == "text/html")
+                    converted = converted + 1
                 end
-            end
-        end
-        reader:close()
-        reader = nil
-
-        local opf_path = container_xml and parseContainerOpfPath(container_xml) or nil
-        if opf_path and not opf_contents[opf_path] then
-            -- Fall back to case-insensitive match if container.xml casing differs.
-            local opf_lower = opf_path:lower()
-            for candidate in pairs(opf_contents) do
-                if candidate:lower() == opf_lower then
-                    opf_path = candidate
-                    break
+                expanded = expanded + #data
+                assert(expanded <= KepubConverter.MAX_BYTES, "converted EPUB too large")
+                writeEntry(output, directory, name, data)
+                -- Release compression buffers before the next large resource on low-memory readers.
+                if expanded - collected_at >= 4 * MiB then
+                    data = nil
+                    collectgarbage()
+                    collected_at = expanded
                 end
+                done = done + 1
+                local percent = math.floor(done * 98 / entries)
+                local detail = chapters[name] and string.format("Chapter %d of %d", converted, total)
+                    or string.format("File %d of %d", done, entries)
+                report("converting", percent, detail .. " (" .. percent .. "%)")
             end
         end
-        if not opf_path or not opf_contents[opf_path] then
-            opf_path = first_opf_path
-        end
-
-        if not container_xml and not opf_path and next(xhtml_fallback) == nil then
-            error("input file is not a valid EPUB")
-        end
-
-        local xhtml_set = {}
-        if opf_path and opf_contents[opf_path] then
-            xhtml_set = parseOpfXhtmlPaths(opf_contents[opf_path], opf_path)
-        end
-        if next(xhtml_set) == nil then
-            xhtml_set = xhtml_fallback
-        end
-
-        local total_chapters = 0
-        for candidate in pairs(xhtml_set) do
-            if seen_pass1[candidate] then
-                total_chapters = total_chapters + 1
-            else
-                -- Check normalized path match.
-                for raw_path in pairs(seen_pass1) do
-                    if normalizeRelativePath("", raw_path) == candidate then
-                        total_chapters = total_chapters + 1
-                        break
-                    end
-                end
-            end
-        end
-        -- Release OPF bodies from pass 1 before pass 2 starts.
-        opf_contents = nil
-
-        os.remove(output_path)
-        writer = Archiver.Writer:new()
-        if not writer:open(output_path, "zip") then
-            error("could not create KEPUB output archive")
-        end
-        if not writer:setZipCompression("store") or
-                not writer:addFileFromMemory("mimetype", "application/epub+zip") then
-            error("could not write EPUB mimetype entry")
-        end
-        if not writer:setZipCompression("deflate") then
-            error("could not enable ZIP compression")
-        end
-
-        reader = Archiver.Reader:new()
-        if not reader:open(input_path) then
-            error("could not re-open EPUB archive")
-        end
-
-        local processed_entries = 0
-        local chapters_done = 0
-        local seen_pass2 = {}
-
-        for entry in reader:iterate() do
-            if not isSafeArchivePath(entry.path) then
-                error("EPUB contains unsafe path: " .. tostring(entry.path))
-            end
-            if entry.mode == "file" and not seen_pass2[entry.path] then
-                seen_pass2[entry.path] = true
-                local norm_path = normalizeRelativePath("", entry.path) or entry.path
-                if norm_path:lower() ~= "mimetype" then
-                    local data = readEntryData(reader, entry)
-                    local is_chapter = false
-                    if opf_path and norm_path == opf_path then
-                        data = KepubConverter.transformOpf(data)
-                    elseif xhtml_set[norm_path] then
-                        is_chapter = true
-                        chapters_done = chapters_done + 1
-                        data = KepubConverter.transformXhtml(data)
-                    end
-                    if not writer:addFileFromMemory(norm_path, data) then
-                        error("could not write archive entry: " .. norm_path)
-                    end
-                    processed_entries = processed_entries + 1
-                    local percent = math.floor(processed_entries * 98 / math.max(1, total_entries))
-                    local detail
-                    if is_chapter and total_chapters > 0 then
-                        detail = string.format("Chapter %d of %d (%d%%)",
-                            chapters_done, total_chapters, percent)
-                    else
-                        detail = string.format("File %d of %d (%d%%)",
-                            processed_entries, total_entries, percent)
-                    end
-                    report("converting", percent, detail)
-                end
-            end
-        end
-
-        reader:close()
-        reader = nil
-        writer:close()
-        writer = nil
-
+        assert(not reader.err and done == entries and converted == total,
+            reader.err or "incomplete EPUB conversion")
+        finishZip(output, directory)
         report("finalizing", 100, "Finalizing KEPUB (100%)")
-        return {
-            ok = true,
-            chapters = chapters_done,
-            entries = processed_entries,
-        }
+        return { ok = true, chapters = converted, entries = done }
     end)
-
-    if reader then pcall(reader.close, reader) end
-    if writer then pcall(writer.close, writer) end
+    reader:close()
     if not ok then
-        os.remove(output_path)
-        local message = tostring(result):gsub("^[^:]+:%d+: ", "")
-        return { ok = false, error = message }
+        if output then
+            if io.type(output) == "file" then output:close() end
+            os.remove(output_path)
+        end
+        return { ok = false, error = tostring(result):gsub("^[^:]+:%d+: ", "") }
     end
     return result
 end

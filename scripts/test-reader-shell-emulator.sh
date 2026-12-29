@@ -101,6 +101,7 @@ mkdir -p "${test_root}/service-profile" "${test_root}/downloads"
     SSL_CERT_FILE="${test_root}/tls/ca.crt" \
     BOKOPDS_TEST_DOWNLOAD_DIR="${test_root}/downloads" \
         ./luajit "${project_dir}/tests/reader_shell_service_test.lua"
+    python3 "${project_dir}/tests/kepub_conversion_test.py"
 )
 
 mkdir -p "${test_root}/ui-profile"

@@ -119,18 +119,6 @@ local function sameUrl(left, right)
     return tostring(left):gsub("/+$", "") == tostring(right):gsub("/+$", "")
 end
 
-local function formatBytes(value)
-    local bytes = tonumber(value) or 0
-    if bytes >= 1024 * 1024 * 1024 then
-        return string.format("%.1f GB", bytes / (1024 * 1024 * 1024))
-    elseif bytes >= 1024 * 1024 then
-        return string.format("%.1f MB", bytes / (1024 * 1024))
-    elseif bytes >= 1024 then
-        return string.format("%.1f KB", bytes / 1024)
-    end
-    return string.format("%d B", bytes)
-end
-
 function Shell:init()
     self.catalogs = self.catalogs or {}
     self.bookmarks = self.bookmarks or {}
@@ -1746,7 +1734,7 @@ function Shell:drawDownloadComplete(bb)
         (result_count == 1 and "Download complete" or "Downloads complete")
     self:drawText(bb, title, 132, 52, 564, 46, 25, true, INK, false)
     local stats = string.format("%d downloaded  •  %s added",
-        summary.completed, formatBytes(summary.total_bytes))
+        summary.completed, CatalogService.formatBytes(summary.total_bytes))
     if summary.failed > 0 then stats = stats .. string.format("  •  %d failed", summary.failed) end
     if (summary.refresh_failed or 0) > 0 then
         stats = stats .. string.format("  •  %d not queued for library scan", summary.refresh_failed)
@@ -1773,7 +1761,7 @@ function Shell:drawDownloadComplete(bb)
             19, true, INK, false)
         self:drawText(bb, file.converted_kepub and "Converted to KEPUB" or "Downloaded file",
             98, y + 34, 500, 25, 14, false, MUTED, false)
-        self:drawText(bb, formatBytes(file.size), 604, y + 16, 104, 30,
+        self:drawText(bb, CatalogService.formatBytes(file.size), 604, y + 16, 104, 30,
             16, false, MUTED, true)
     end
     if #files == 0 then
