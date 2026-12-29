@@ -426,6 +426,21 @@ do
         assert(os.remove(plan.destination_path))
     end
     util.diskUsage = disk_usage
+
+    plan = CatalogService.planDownload({ href = base_url .. "/book.txt", type = "text/plain" }, download_dir)
+    local http = require("socket.http")
+    local original_request = http.request
+    for _, media in ipairs({ "Text/HTML; charset=UTF-8", "application/xhtml+xml" }) do
+        http.request = function(request)
+            assert(request.sink("<html><body>Please sign in</body></html>"))
+            return 1, 200, { ["content-type"] = media }
+        end
+        checkFailure("HTML")
+    end
+    http.request = original_request
+    plan.href = base_url .. "/auth-check"
+    assert(CatalogService.downloadTask(plan, download_dir, "", "")().ok)
+    assert(os.remove(plan.destination_path))
 end
 
 local second_download = CatalogService.downloadTask(acquisition, download_dir, "", "")()
