@@ -48,6 +48,23 @@ The suite covers OPDS 1 and OPDS 2 parsing, navigation, search, authentication,
 downloads, cancellation, TLS errors, different screen sizes, and screenshot
 smoke tests.
 
+Both TeamCity builds run the KEPUB tests as part of this suite. The tests
+convert three complete Project Gutenberg books and check the ZIP structure,
+reading order, chapter text, Kobo span IDs, and unchanged assets.
+
+| Book | EPUB | Original file in `tests/fixtures/books/` |
+|---|---|---|
+| Alice's Adventures in Wonderland | 3 | [pg11-images-3.epub](https://www.gutenberg.org/cache/epub/11/pg11-images-3.epub) |
+| Pride and Prejudice | 2 | [pg1342-images.epub](https://www.gutenberg.org/cache/epub/1342/pg1342-images.epub) |
+| Moby Dick | 3 | [pg2701-images-3.epub](https://www.gutenberg.org/cache/epub/2701/pg2701-images-3.epub) |
+
+The original EPUBs include their Project Gutenberg notices. Keeping them in
+Git lets CI run these checks offline against fixed editions. The reader
+package excludes the test fixtures.
+
+To rerun just the conversion tests after assembling the emulator, run
+`(cd build/reader-shell-emulator && python3 ../../tests/kepub_conversion_test.py)`.
+
 To check the public catalogs listed by the bundled runtime:
 
 ```sh

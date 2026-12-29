@@ -5,6 +5,7 @@ import resource
 import signal
 import subprocess
 import tempfile
+from urllib.parse import unquote
 import xml.etree.ElementTree as ET
 from zipfile import ZIP_DEFLATED, ZipFile
 
@@ -28,7 +29,10 @@ def convert(entries, expected="ok", limit=None):
     with ZipFile(source, "w", ZIP_DEFLATED) as book:
         for name, data in entries.items():
             book.writestr(name, data)
+    run_conversion(expected, limit)
 
+
+def run_conversion(expected="ok", limit=None):
     def limit_writes():
         signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
         resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
@@ -41,10 +45,44 @@ def convert(entries, expected="ok", limit=None):
     assert expected in message, (expected, message)
     assert output.exists() == (expected == "ok")
     if output.exists():
-        with ZipFile(output) as book:
+        with ZipFile(source) as original, ZipFile(output) as book:
             assert book.testzip() is None
-            assert set(book.namelist()) == set(entries)
+            assert sorted(book.namelist()) == sorted(original.namelist())
+            first = book.infolist()[0]
+            assert first.filename == "mimetype" and first.compress_type == 0
+            assert book.read("mimetype") == b"application/epub+zip"
         assert output.read_bytes()[28:30] == b"\0\0"
+
+
+def reading_order(book):
+    package = ET.fromstring(book.read(OPF))
+    files = {item.attrib["id"]: "OEBPS/" + unquote(item.attrib["href"])
+             for item in package.findall("./{*}manifest/{*}item")}
+    return [files[item.attrib["idref"]] for item in package.findall("./{*}spine/{*}itemref")]
+
+
+def check_book(filename):
+    print(f"KEPUB conversion: {filename}", flush=True)
+    source.write_bytes(SAMPLE.with_name(filename).read_bytes())
+    run_conversion()
+    with ZipFile(source) as original, ZipFile(output) as book:
+        order = reading_order(book)
+        assert order and order == reading_order(original) and set(order) <= set(book.namelist())
+        spans = 0
+        for name in book.namelist():
+            if name.endswith((".html", ".htm", ".xhtml")):
+                before = ET.fromstring(original.read(name)).find("{*}body")
+                after = ET.fromstring(book.read(name)).find("{*}body")
+                text = "".join(before.itertext())
+                assert "".join(after.itertext()) == text, name
+                ids = [el.attrib["id"] for el in after.findall('.//{*}span[@class="koboSpan"]')]
+                assert ids or not text.strip(), name
+                assert len(ids) == len(set(ids)), name
+                spans += len(ids)
+            elif name != OPF:
+                assert original.read(name) == book.read(name), name
+        assert spans > 0
+        print(f"{filename}: {len(order)} reading-order entries, {spans} Kobo spans")
 
 
 with tempfile.TemporaryDirectory() as folder:
@@ -81,5 +119,8 @@ with tempfile.TemporaryDirectory() as folder:
         convert({**data, "cover.jpg": binary}, "oversized ZIP entry" if delta > 0 else "ok")
         entries = {str(i): b"" for i in range(4096 + delta - len(data))}
         convert({**data, **entries}, "ZIP directory too large" if delta > 0 else "ok")
+
+    for filename in ("pg11-images-3.epub", "pg1342-images.epub", "pg2701-images-3.epub"):
+        check_book(filename)
 
 print("kepub-conversion-test: ok")
